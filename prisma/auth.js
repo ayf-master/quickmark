@@ -24,6 +24,7 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
+const logger = require('../src/utils/logger');
 
 // ==================== 配置 ====================
 
@@ -55,7 +56,7 @@ function requireJwtSecret() {
 
 // ==================== 密码 ====================
 
-const BCRYPT_ROUNDS = 8;  // 8 轮 ≈ 50ms, 平衡登录延迟与暴力破解成本
+const BCRYPT_ROUNDS = 10; // 10 轮 ≈ 120ms, 高于 8 轮的暴力破解成本, 登录延迟仍可接受
 
 /** 密码 hash */
 async function hashPassword(plain) {
@@ -78,6 +79,7 @@ function signAccessToken(user) {
       username: user.username,
       displayName: user.displayName || user.username,
       role: user.role || 'user',
+      emailVerified: user.emailVerified === true,
       type: 'access'
     },
     JWT_SECRET,
@@ -131,9 +133,9 @@ function verifyToken(token) {
 // ==================== Cookie 工具 ====================
 
 /** 设置 access + refresh + csrf 三个 cookie (登录/刷新时调用) */
-function setAuthCookies(res, user, req) {
+function setAuthCookies(res, user) {
   const accessToken = signAccessToken(user);
-  const { token: refreshToken } = signRefreshToken(user);
+  const { token: refreshToken, jti: refreshJti } = signRefreshToken(user);
   const csrfToken = crypto.randomBytes(32).toString('hex');
 
   const isProd = process.env.NODE_ENV === 'production';
@@ -161,7 +163,7 @@ function setAuthCookies(res, user, req) {
     maxAge: CSRF_TOKEN_TTL_MS
   });
 
-  return { accessToken, refreshToken, csrfToken };
+  return { accessToken, refreshToken, refreshJti, csrfToken };
 }
 
 /** 清除所有 auth cookie (登出时调用) */
@@ -191,7 +193,8 @@ function attachUser(req, res, next) {
       id: payload.sub,
       username: payload.username,
       displayName: payload.displayName || payload.username, // 兼容老 token
-      role: payload.role
+      role: payload.role,
+      emailVerified: payload.emailVerified === true
     };
   } catch {
     req.user = null;

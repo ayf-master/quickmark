@@ -9,9 +9,11 @@ import '@/../css/tailwind.css';
 import { createApp } from 'vue';
 import { store } from '@/store';
 import { installTestHook } from '@/composables/useTestHook';
+import { initFrontendSentry } from '@/utils/frontend-sentry';
 import App from '@/App.vue';
 
 const app = createApp(App);
+initFrontendSentry(app);
 app.mount('#app-root');
 
 // 启动副作用: 主题 (loadAll 由 App.vue 登录后触发)
@@ -22,8 +24,17 @@ store.initOnboarding();
 installTestHook();
 
 document.addEventListener('keydown', globalKeydown);
+
+function flushPendingSave() {
+  store.flushAutoSave();
+}
 window.addEventListener('beforeunload', () => {
   document.removeEventListener('keydown', globalKeydown);
+  flushPendingSave();
+});
+window.addEventListener('pagehide', flushPendingSave);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushPendingSave();
 });
 
 function globalKeydown(e) {

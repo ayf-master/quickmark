@@ -125,4 +125,10 @@ async function sendCodeEmail({ to, code, username }) {
   return info;
 }
 
-module.exports = { sendPasswordResetEmail, sendCodeEmail, isRealSmtp };
+async function sendVerificationEmail({ to, code, username }) {
+  const info = await sendCodeEmail({ to, code, username });
+  logger.info('[邮箱验证] 验证码已发送至 ' + to);
+  return info;
+}
+
+module.exports = { sendPasswordResetEmail, sendCodeEmail, sendVerificationEmail, isRealSmtp };

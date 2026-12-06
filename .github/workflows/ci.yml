@@ -28,6 +28,9 @@ jobs:
       - name: 生成 Prisma client
         run: npx prisma generate
 
+      - name: 校验 Prisma schema
+        run: npx prisma validate
+
       - name: 单元测试 (vitest)
         run: npm test
 

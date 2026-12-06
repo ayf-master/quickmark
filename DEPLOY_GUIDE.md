@@ -142,7 +142,7 @@ npm --version
 cd /home/ubuntu/quickmark
 cat > .env << 'EOF'
 PORT=3000
-USE_PRISMA=1
+NODE_ENV=production
 DB_HOST=localhost
 DB_PORT=3306
 DB_USER=root
@@ -405,3 +405,77 @@ scp -i 密钥 本地文件 用户名@IP:服务器路径
 sudo ufw status                    # 查看规则
 sudo ufw allow 4000/tcp            # 开放端口
 ```
+
+---
+
+## 附录 B：数据库备份与恢复（必配）
+
+### B.1 配置定时任务
+
+服务器 `.env` 保持只给应用读取；备份脚本从中取 `DB_USER` / `DB_PASSWORD` / `DB_NAME`，不会把密码写进仓库。
+
+```bash
+chmod +x /home/ubuntu/quickmark/scripts/backup-db.sh
+crontab -e
+# 每天 03:00 备份, 保留 14 天
+0 3 * * * /home/ubuntu/quickmark/scripts/backup-db.sh >> /home/ubuntu/quickmark/backups/backup.log 2>&1
+```
+
+备份文件位于 `/home/ubuntu/quickmark/backups/db/quickmark_YYYYMMDD_HHMMSS.sql.gz`。
+脚本会校验 gzip 完整性，导出失败立即退出，不会留下“看起来成功”的空文件。
+
+### B.2 恢复（危险操作，先看再执行）
+
+```bash
+ls -lh /home/ubuntu/quickmark/backups/db/
+
+#  Dry run：不带 CONFIRM_RESTORE 只打印用法, 不会改库
+/home/ubuntu/quickmark/scripts/restore-db.sh
+
+# 真正恢复：确认文件名后执行, 会覆盖当前库
+CONFIRM_RESTORE=yes \
+RESTORE_FILE=/home/ubuntu/quickmark/backups/db/quickmark_20261201_030000.sql.gz \
+/home/ubuntu/quickmark/scripts/restore-db.sh
+
+pm2 restart quickmark
+curl http://127.0.0.1:3000/api/health
+```
+
+### B.3 生产环境变量
+
+```bash
+NODE_ENV=production       # cookie 带 Secure；禁止验证码回显
+ALLOW_DEV_CODE=0          # 生产必须为 0（默认）
+ALLOW_REGISTER=1          # 按需要开放注册
+REQUIRE_EMAIL_VERIFICATION=0  # 需要强制邮箱验证时再改为 1
+TRUST_PROXY=1             # 挂在 nginx 后面时设置，直连留空
+
+# 错误追踪（可选，留空则前后端都不上报）
+APP_VERSION=1.0.0          # 前后端 Sentry release 同源，Vite 构建时注入
+SENTRY_DSN=                # 后端 @sentry/node
+VITE_SENTRY_DSN=           # 前端 @sentry/vue；与后端 DSN 填同一个即可
+VITE_SENTRY_ENV=production # 前端环境标识，默认取 Vite 的 MODE
+
+# Prometheus 指标（默认关闭）
+METRICS_ENABLED=1          # 打开 GET /metrics
+METRICS_TOKEN=换成随机长串 # 配了就只认 Bearer token；留空只允许本机抓取
+```
+
+> 前端 DSN 是构建期注入的公开值（不是密钥）。`VITE_SENTRY_DSN` 留空时，Sentry SDK 会被整棵摇树掉，产物体积不变；填了 DSN 才需要重新 `npm run build`。CSP 的 `connect-src` 会从 DSN 自动取出 origin 放行，**不需要手改白名单**。上报前统一过滤笔记正文、token、Cookie、验证码等字段。
+
+Prometheus 抓取示例（配了 `METRICS_TOKEN` 才能远程抓）：
+
+```yaml
+scrape_configs:
+  - job_name: quickmark
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials: <METRICS_TOKEN>
+    static_configs:
+      - targets: ['127.0.0.1:3000']
+```
+
+指标包含进程 CPU / 内存 / event loop lag、HTTP 请求数、按路由归一化的 P50/P99 延迟、笔记数与用户数。`/metrics` 自身不计入请求统计。
+
+数据库结构同步统一走 `prisma db push`（不含 `--accept-data-loss`）。若 Prisma 提示需要删除数据，先备份并人工确认，不要强行加参数。

@@ -9,6 +9,7 @@ vi.mock('@/api/index.js', () => ({
     getNote: vi.fn().mockResolvedValue(null),
     createNote: vi.fn(),
     updateNote: vi.fn().mockResolvedValue({}),
+    updateNoteKeepalive: vi.fn().mockResolvedValue(true),
     deleteNote: vi.fn(),
     togglePin: vi.fn(),
     getCategories: vi.fn().mockResolvedValue([]),
@@ -454,6 +455,64 @@ describe('store - 切换笔记保存竞态', () => {
     await new Promise(r => setTimeout(r, 0));
     expect(store.notes[0].category_ids).toEqual([11]);
     expect(API.updateNote).toHaveBeenCalledWith(1, expect.objectContaining({ category_ids: [11] }));
+  });
+});
+
+describe('store - 统一保存路径', () => {
+  it('切换笔记时把 planData 一起保存', async () => {
+    API.updateNote.mockClear();
+    store.notes = [
+      { id: 1, title: 'A', content: '', category_ids: [] },
+      { id: 2, title: 'B', content: '', category_ids: [] }
+    ];
+    store.openNote(store.notes[0]);
+    store.editPlanData = { start: '2026-12-01', end: '2026-12-05', progress: 40 };
+    store.openNote(store.notes[1]);
+    await new Promise(r => setTimeout(r, 0));
+    expect(API.updateNote).toHaveBeenCalledWith(1, expect.objectContaining({
+      planData: { start: '2026-12-01', end: '2026-12-05', progress: 40 }
+    }));
+    expect(store.notes[0].planData.end).toBe('2026-12-05');
+  });
+
+  it('closeEditor 也保存 planData 并清空编辑态', async () => {
+    API.updateNote.mockClear();
+    store.notes = [{ id: 3, title: 'C', content: '', category_ids: [] }];
+    store.openNote(store.notes[0]);
+    store.editPlanData = { start: '2026-12-02', end: '2026-12-03' };
+    store.closeEditor();
+    await new Promise(r => setTimeout(r, 0));
+    expect(API.updateNote).toHaveBeenCalledWith(3, expect.objectContaining({
+      planData: { start: '2026-12-02', end: '2026-12-03' }
+    }));
+    expect(store.editingNote).toBeNull();
+    expect(store.editPlanData).toBeNull();
+  });
+
+  it('离开页面前把防抖窗口内的编辑用 keepalive 刷写', async () => {
+    const { nextTick } = await import('vue');
+    API.updateNote.mockClear();
+    API.updateNoteKeepalive.mockClear().mockResolvedValue(true);
+    store.notes = [{ id: 5, title: 'E', content: '', category_ids: [] }];
+    store.openNote(store.notes[0]);
+    store.editTitle = '临走前改的标题';
+    await nextTick();
+    expect(store.flushAutoSave()).toBe(true);
+    expect(API.updateNoteKeepalive).toHaveBeenCalledWith(5, expect.objectContaining({
+      title: '临走前改的标题'
+    }));
+    await new Promise(r => setTimeout(r, 1100));
+    expect(API.updateNote).not.toHaveBeenCalledWith(5, expect.anything());
+  });
+
+  it('保存失败时给出可见提示而不是只打印日志', async () => {
+    API.updateNote.mockClear().mockRejectedValueOnce(new Error('network down'));
+    store.notes = [{ id: 4, title: 'D', content: '', category_ids: [] }];
+    store.openNote(store.notes[0]);
+    const ok = await store.saveCurrentNote();
+    expect(ok).toBe(false);
+    expect(store.toast.show).toBe(true);
+    expect(store.toast.message).toContain('保存失败');
   });
 });
 

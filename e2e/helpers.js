@@ -39,6 +39,8 @@ export async function mockAppApis(page, { me = null } = {}) {
     ? route.fulfill({ json: { user: me } })
     : route.fulfill({ status: 401, json: { error: '未登录' } })));
 
+  await page.route('**/api/auth/refresh', route => route.fulfill({ status: 401, json: { error: '未登录' } }));
+
   await page.route('**/api/settings', route => route.fulfill({ json: { features: {} } }));
   await page.route('**/api/categories', route => route.fulfill({ json: CATEGORY_FIXTURES }));
 

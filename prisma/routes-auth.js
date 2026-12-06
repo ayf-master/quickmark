@@ -28,8 +28,28 @@ function getEmail() {
   delete require.cache[require.resolve('./email')];
   return require('./email');
 }
+
+async function issueEmailVerification(userId, email, username, prisma) {
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const hash = crypto.createHash('sha256').update(code).digest('hex');
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  await require('./dal').setEmailVerificationCode(userId, hash, expiresAt, prisma);
+  try {
+    await getEmail().sendVerificationEmail({ to: email, code, username });
+  } catch (mailErr) {
+    logger.warn('[邮箱验证] 邮件发送失败:', mailErr.message);
+    if (process.env.ALLOW_DEV_CODE === '1' && process.env.NODE_ENV !== 'production') {
+      logger.info('[邮箱验证] 开发验证码: ' + code);
+    }
+  }
+  return code;
+}
 const { Prisma } = require('@prisma/client');
 const rateLimit = require('express-rate-limit');
+
+function publicError(err, fallback) {
+  return err.statusCode && err.statusCode < 500 ? err.message : fallback;
+}
 
 // 🔒 注册限流: 5 次/15分钟/IP, 防脚本批量注册
 const registerLimiter = rateLimit({
@@ -50,6 +70,40 @@ const forgotLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
   max: 5,
   message: { error: '请求过于频繁, 请 1 小时后再试' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const resetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { error: '重置尝试过多, 请 15 分钟后再试' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+// 覆盖 /refresh /logout /me 等未单独限流的 auth 端点
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  message: { error: '请求过于频繁, 请 15 分钟后再试' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+router.use(authLimiter);
+
+const verificationLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 3,
+  message: { error: '验证码发送过多, 请 1 小时后再试' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const verifyAttemptLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { error: '验证尝试过多, 请 15 分钟后再试' },
   standardHeaders: true,
   legacyHeaders: false
 });
@@ -82,25 +136,28 @@ router.post('/login', auth.loginLimiter, async (req, res) => {
       return res.status(401).json({ error: '用户名或密码错误' });
     }
 
-    // 4. 发 cookie
-    auth.setAuthCookies(res, {
+    // 4. 发 cookie, 并把 refresh jti 记入用户记录 (旧会话立即失效)
+    const tokens = auth.setAuthCookies(res, {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
-      role: user.role
+      role: user.role,
+      emailVerified: !!user.emailVerifiedAt
     });
+    await dal.setRefreshJti(user.id, tokens.refreshJti, prisma);
 
     res.json({
       user: {
         id: user.id,
         username: user.username,
         displayName: user.displayName,
-        role: user.role
+        role: user.role,
+        emailVerified: !!user.emailVerifiedAt
       }
     });
   } catch (err) {
     const status = err.statusCode || 500;
-    res.status(status).json({ error: err.message || '登录失败' });
+    res.status(status).json({ error: publicError(err, '登录失败, 请稍后重试') });
   }
 });
 
@@ -133,24 +190,43 @@ router.post('/refresh', async (req, res) => {
     }
     auth.checkAccountLocked(user);
 
-    // 3. 轮换: 发新 access + 新 refresh + 新 csrf
-    auth.setAuthCookies(res, {
+    // 3. 校验 jti: 与库中记录不一致说明已登出/已在别处刷新, 拒绝旧 refresh
+    if (!user.refreshJti || user.refreshJti !== payload.jti) {
+      return res.status(401).json({ error: 'refresh token 已失效, 请重新登录' });
+    }
+
+    // 4. 轮换: 发新 access + 新 refresh + 新 csrf, 同时覆盖 jti
+    const tokens = auth.setAuthCookies(res, {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
-      role: user.role
+      role: user.role,
+      emailVerified: !!user.emailVerifiedAt
     });
+    await dal.setRefreshJti(user.id, tokens.refreshJti, prisma);
 
     res.json({ ok: true });
   } catch (err) {
     const status = err.statusCode || 500;
-    res.status(status).json({ error: err.message || '刷新失败' });
+    res.status(status).json({ error: publicError(err, '刷新失败, 请稍后重试') });
   }
 });
 
 // ==================== POST /api/auth/logout ====================
 
-router.post('/logout', (req, res) => {
+router.post('/logout', async (req, res) => {
+  try {
+    const token = req.cookies?.[auth.COOKIE_REFRESH];
+    let sub;
+    if (token) {
+      try { sub = auth.verifyToken(token).sub; } catch { /* 过期 token 也照常清 cookie */ }
+    }
+    if (sub) {
+      await require('./dal').clearRefreshJti(sub, getPrisma(req));
+    }
+  } catch (err) {
+    logger.warn('[logout] 吊销 refresh token 失败:', err.message);
+  }
   auth.clearAuthCookies(res);
   res.json({ ok: true });
 });
@@ -166,9 +242,61 @@ router.get('/me', (req, res) => {
       id: req.user.id,
       username: req.user.username,
       displayName: req.user.displayName,
-      role: req.user.role
+      role: req.user.role,
+      emailVerified: req.user.emailVerified === true
     }
   });
+});
+
+// ==================== POST /api/auth/send-verification ====================
+router.post('/send-verification', auth.requireAuth, verificationLimiter, async (req, res) => {
+  try {
+    const prisma = getPrisma(req);
+    const user = await require('./dal').findUserById(req.user.id, prisma);
+    if (!user) return res.status(401).json({ error: '用户不存在' });
+    if (user.emailVerifiedAt) return res.status(400).json({ error: '邮箱已验证' });
+    await issueEmailVerification(user.id, user.email, user.username, prisma);
+    res.json({ ok: true, message: '验证码已发送' });
+  } catch (err) {
+    logger.error('[邮箱验证] 发送失败:', err.message);
+    res.status(err.statusCode || 500).json({ error: publicError(err, '发送失败, 请稍后重试') });
+  }
+});
+
+// ==================== POST /api/auth/verify-email ====================
+router.post('/verify-email', auth.requireAuth, verifyAttemptLimiter, async (req, res) => {
+  try {
+    const { code } = req.body || {};
+    if (!code) return res.status(400).json({ error: '请输入验证码' });
+
+    const prisma = getPrisma(req);
+    const dal = require('./dal');
+    const user = await dal.findUserById(req.user.id, prisma);
+    if (!user || !user.emailVerifyToken) {
+      return res.status(400).json({ error: '验证码无效或已过期, 请重新获取' });
+    }
+    const hash = crypto.createHash('sha256').update(String(code)).digest('hex');
+    if (hash !== user.emailVerifyToken) {
+      return res.status(400).json({ error: '验证码错误' });
+    }
+    if (user.emailVerifyExpires && user.emailVerifyExpires < new Date()) {
+      return res.status(400).json({ error: '验证码已过期, 请重新获取' });
+    }
+
+    await dal.markEmailVerified(user.id, prisma);
+    const tokens = auth.setAuthCookies(res, {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      role: user.role,
+      emailVerified: true
+    });
+    await dal.setRefreshJti(user.id, tokens.refreshJti, prisma);
+    res.json({ ok: true, emailVerified: true });
+  } catch (err) {
+    logger.error('[邮箱验证] 校验失败:', err.message);
+    res.status(err.statusCode || 500).json({ error: publicError(err, '验证失败, 请稍后重试') });
+  }
 });
 
 // ==================== POST /api/auth/register ====================
@@ -216,20 +344,25 @@ router.post('/register', registerLimiter, async (req, res) => {
       role: 'user'
     }, prisma);
 
-    // 注册成功自动登录 (跟 login 一样发 cookie)
-    auth.setAuthCookies(res, {
+    await issueEmailVerification(user.id, user.email, user.username, prisma);
+
+    // 注册成功自动登录 (跟 login 一样发 cookie + 记 jti)
+    const tokens = auth.setAuthCookies(res, {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
-      role: user.role
+      role: user.role,
+      emailVerified: !!user.emailVerifiedAt
     });
+    await dal.setRefreshJti(user.id, tokens.refreshJti, prisma);
 
     res.status(201).json({
       user: {
         id: user.id,
         username: user.username,
         displayName: user.displayName,
-        role: user.role
+        role: user.role,
+        emailVerified: !!user.emailVerifiedAt
       }
     });
   } catch (err) {
@@ -239,7 +372,7 @@ router.post('/register', registerLimiter, async (req, res) => {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
       return res.status(409).json({ error: '用户名或邮箱已被占用' });
     }
-    res.status(500).json({ error: err.message || '注册失败' });
+    res.status(500).json({ error: '注册失败, 请稍后重试' });
   }
 });
 
@@ -260,7 +393,7 @@ router.post('/forgot-password', forgotLimiter, async (req, res) => {
 
     if (user) {
       // 1. 生成 6 位数字验证码 + 存其 SHA-256 哈希
-      const code = String(Math.floor(100000 + Math.random() * 900000));
+      const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
       const codeHash = crypto.createHash('sha256').update(code).digest('hex');
       const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 分钟有效
 
@@ -274,8 +407,8 @@ router.post('/forgot-password', forgotLimiter, async (req, res) => {
         console.error('[DEBUG] 完整错误:', mailErr);
       }
 
-      // 开发环境 (无真实 SMTP) 回传验证码方便测试
-      if (!process.env.SMTP_HOST) {
+      // 必须显式开启 ALLOW_DEV_CODE=1 且非 production 才回显, 生产漏配 SMTP 也不会回显
+      if (process.env.ALLOW_DEV_CODE === '1' && process.env.NODE_ENV !== 'production' && !process.env.SMTP_HOST) {
         return res.json({ ok: true, message: okMsg, devCode: code });
       }
     }
@@ -283,13 +416,13 @@ router.post('/forgot-password', forgotLimiter, async (req, res) => {
     res.json({ ok: true, message: okMsg });
   } catch (err) {
     const status = err.statusCode || 500;
-    res.status(status).json({ error: err.message || '请求失败' });
+    res.status(status).json({ error: publicError(err, '请求失败, 请稍后重试') });
   }
 });
 
 // ==================== POST /api/auth/reset-password ====================
 // 输入邮箱 + 验证码 + 新密码 → 校验 → 改密码
-router.post('/reset-password', async (req, res) => {
+router.post('/reset-password', resetLimiter, async (req, res) => {
   try {
     const { email, code, password } = req.body || {};
     if (!email || !code || !password) {
@@ -321,13 +454,14 @@ router.post('/reset-password', async (req, res) => {
     const passwordHash = await auth.hashPassword(password);
     await dal.updatePassword(user.id, passwordHash, prisma);
 
-    // 4. 用完即废
+    // 4. 用完即废, 同时吊销该用户所有既有会话
     await dal.clearPasswordResetToken(user.id, prisma);
+    await dal.clearRefreshJti(user.id, prisma);
 
     res.json({ ok: true, message: '密码已重置, 请用新密码登录' });
   } catch (err) {
     const status = err.statusCode || 500;
-    res.status(status).json({ error: err.message || '重置失败' });
+    res.status(status).json({ error: publicError(err, '重置失败, 请稍后重试') });
   }
 });
 

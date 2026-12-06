@@ -2,14 +2,14 @@
 # QuickMark 容器启动入口
 #
 # 建表策略: 以 Prisma schema 为唯一来源, 用 `db push` 幂等对账
-#   - 不再使用 `migrate deploy`: 项目早期 legacy 迁移链存在重复建表冲突, 在空库也会失败
-#   - `db push` 直接把 schema.prisma 同步进库, 兼容老库(不依赖迁移历史), 不删已有数据
+#   - 禁止 --accept-data-loss: 该参数会在 schema 变更时静默删列/删表
+#   - 若 Prisma 判断需要数据丢失, 启动失败并提示人工处理, 由备份脚本兜底
 #   - FULLTEXT ngram 索引 Prisma 无法表达, 单独用 mysql2 幂等补齐 (搜索功能依赖)
 set -e
 
 echo "[entrypoint] 同步数据库结构 (db push)..."
 # --skip-generate: 镜像构建时 postinstall 已生成 client 并打包进镜像, 入口无需再生成(容器内生成慢/可能触发引擎下载)
-./node_modules/.bin/prisma db push --skip-generate --accept-data-loss
+./node_modules/.bin/prisma db push --skip-generate
 
 echo "[entrypoint] 确保 FULLTEXT ngram 索引存在 (中文搜索用)..."
 node -e "

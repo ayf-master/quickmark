@@ -38,7 +38,7 @@ QuickMark 是一个**多用户、支持 Markdown 的云端笔记应用**，定�
 │  Express 服务 (server.js, 端口 3000)         │   │  对象/图片存储     │
 │   middleware: helmet / rateLimit / cookie    │   │  uploads/ 目录    │
 │   routes: /auth /notes /categories /review   │   └──────────────────┘
-│   DAL 层 (dal.js) —— 双实现开关 USE_PRISMA    │
+│   DAL 层 (dal.js) —— 单轨 Prisma, 无开关       │
 └───────────────┬───────────────────────────┬─┘
                 ▼                             ▼
         ┌──────────────┐            ┌──────────────┐
@@ -52,7 +52,7 @@ QuickMark 是一个**多用户、支持 Markdown 的云端笔记应用**，定�
 **关键设计点**
 
 1. **状态集中**：前端没有用 Pinia，而是导出一个 `reactive()` 单例对象（`src/store/index.js`）。任意组件 `import { store }` 即可读写，避免层层 props/emit。
-2. **数据访问层（DAL）双实现**：`prisma/dal.js` 同时支持「原生 `mysql2` 连接池」与「Prisma ORM」两条路径，由环境变量 `USE_PRISMA` 切换（0=原生池，1=Prisma）。原生池用于本地/高频场景，Prisma 用于生产。两条路径返回字段统一映射为下划线命名（`formatNote`），**上层路由代码无需感知底层差异**。
+2. **数据访问层（DAL）单轨**：`prisma/dal.js` 是唯一数据访问层，全部走 Prisma ORM。早期保留的 `USE_PRISMA=0` 原生池分支因缺少租户隔离已被移除；DAL 仍统一把字段映射为下划线命名（`formatNote`），上层路由只传 `userId`，不感知数据库连接细节。
 3. **多租户隔离**：**每一个 DAL 函数第一个参数都是 `userId`**，SQL/查询里强制 `where.userId = ?`。一个用户永远读不到别人的数据，这是安全底座。
 4. **认证用 HttpOnly Cookie + CSRF 双提交**：access token 存 httpOnly Cookie（JS 读不到，防 XSS 偷 token），写操作额外带 `qm_csrf` 可读 Cookie 做双重提交校验，防 CSRF。
 
@@ -69,7 +69,7 @@ QuickMark 是一个**多用户、支持 Markdown 的云端笔记应用**，定�
 | Markdown | markdown-it + 自研插件（wiki 链接、标注） | 编辑器预览 |
 | 后端 | Node.js + Express | ^4.18.2，需 Node ≥ 20 |
 | ORM | Prisma + `@prisma/client` | ^5.22.0 |
-| 数据库驱动 | mysql2（原生池，备选路径） | — |
+| 数据库驱动 | Prisma Client（唯一路径） | mysql2 仅用于启动时补 FULLTEXT 索引 |
 | 数据库 | MySQL 8.0（`utf8mb4`，FULLTEXT ngram） | Docker `mysql:8.0` |
 | 缓存 | Redis 7（ioredis） | `redis:7-alpine` |
 | 认证 | jsonwebtoken（HS256）+ bcryptjs | — |
@@ -148,7 +148,7 @@ DAL 函数签名永远是 (userId, ...其他参数)
 
 - **开发**：`npm run dev`（Vite :5173）→ 代理 `/api`、`/uploads` 到 `npm start`（Express :3000）。
 - **生产构建**：`npm run build` 产出 `dist/` → Express 托管静态文件 + SPA history 回退。
-- **Docker**：`docker-compose.yml` 起 `db`(mysql:8) + `redis`(7) + `app`(USE_PRISMA=1)。
+- **Docker**：`docker-compose.yml` 起 `db`(mysql:8) + `redis`(7) + `app`（单轨 Prisma，实际生产用宿主机 PM2 跑应用，app 容器仅备用）。
 - **服务器（当前实测）**：MySQL/Redis 跑 Docker 容器，应用用宿主机 Node + PM2 直接跑；更新代码 `git pull` → `npm run build` → `pm2 restart quickmark`。外网需在腾讯云轻量**防火墙**放行 TCP 3000。
 
 ---

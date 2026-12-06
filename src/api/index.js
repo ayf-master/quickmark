@@ -181,6 +181,26 @@ const API = {
     }
     return resp.json();
   },
+  async updateNoteKeepalive(id, data) {
+    const body = JSON.stringify(data);
+    // keepalive 请求体上限约 64KB, 超限时交给普通保存路径尽力而为
+    if (body.length > 60_000) return false;
+    try {
+      const resp = await fetch('/api/notes/' + id, {
+        method: 'PUT',
+        credentials: 'include',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': readCsrfCookie()
+        },
+        body
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    }
+  },
   async deleteNote(id) {
     const resp = await authedFetch('/api/notes/' + id, { method: 'DELETE' });
     if (!resp.ok) throw new Error('删除失败');

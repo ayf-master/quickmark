@@ -2,9 +2,7 @@
 /**
  * QuickMark 阶段 4 集成测试
  *
- * 跑法:
- *   USE_PRISMA=0 node test/integration.js   # pool 模式
- *   USE_PRISMA=1 node test/integration.js   # prisma 模式
+ * 跑法: 先启动服务, 再执行 node test/integration.js
  *
  * 覆盖:
  *   - 阶段 3: 14 API 字段类型 / 写后读一致 / 404 / 400 / 分类循环
@@ -14,7 +12,6 @@ const http = require('http');
 const { CookieJar } = require('./cookie-jar');
 
 const BASE = 'http://localhost:3000';
-const USE_PRISMA = process.env.USE_PRISMA === '1';
 let pass = 0, fail = 0;
 
 // 共享 cookie jar (admin)
@@ -109,14 +106,8 @@ function ok(name, cond) {
 }
 
 async function run() {
-  console.log(`\n=== 集成测试 (USE_PRISMA=${USE_PRISMA ? '1' : '0'}) ===\n`);
+  console.log('\n=== 集成测试 (Prisma 单轨) ===\n');
 
-  // ========== 阶段 4: 鉴权前置 (Prisma 模式专用) ==========
-  if (!USE_PRISMA) {
-    console.log('\n0~5. 鉴权前置: 跳过 (pool 模式不强制鉴权)');
-    // 用空 jar 当 dummy, 业务 API 不需要鉴权
-    adminJar.setRaw('qm_access=pool; Path=/', 'localhost', '/');
-  } else {
   console.log('0. 鉴权前置: admin 登录');
   const loginR = await req('POST', '/api/auth/login', { username: 'admin', password: 'password' }, adminJar);
   ok('POST /api/auth/login 200', loginR.status === 200);
@@ -174,12 +165,9 @@ async function run() {
     r.end();
   });
   ok('CSRF 不匹配 403', mismatch.status === 403);
-  }  // end if (USE_PRISMA) 鉴权前置
 
-  // ========== 阶段 3: 业务 API (用 admin cookie) ==========
-  // pool 模式 adminJar 是 dummy, Prisma 模式是真 admin cookie
-  // 写操作用 req() (不带 CSRF, 兼容 pool 模式) 或 authedReq() (带 CSRF, 仅 Prisma)
-  const wReq = USE_PRISMA ? authedReq : req;
+  // ========== 业务 API (用 admin cookie + CSRF) ==========
+  const wReq = authedReq;
 
   console.log('\n6. 读 API 全 200 (admin 已登录)');
   const reads = [
@@ -246,15 +234,8 @@ async function run() {
   const cycle = await wReq('PUT', '/api/categories/6', { parent_id: 11 }, adminJar);
   ok('分类循环 400', cycle.status === 400);
 
-  // ========== 阶段 4: 多用户隔离 (Prisma 模式专用) ==========
-  if (!USE_PRISMA) {
-    console.log('\n12. 多用户隔离: 跳过 (pool 模式不支持, 仅 Prisma 模式启用)');
-    console.log('  - pool 模式作为应急回退, 不实现多用户隔离');
-  } else {
-    console.log('\n12. 多用户隔离: 注册 alice + 越权防护');
-  }
+  console.log('\n12. 多用户隔离: alice + 越权防护');
 
-  if (USE_PRISMA) {
   // alice 登录 (admin 先前已存在, alice 也是)
   const aliceLogin = await req('POST', '/api/auth/login', { username: 'alice', password: 'alice123' }, aliceJar);
   ok('alice 登录 200', aliceLogin.status === 200);
@@ -304,43 +285,30 @@ async function run() {
   // 清理 alice 数据
   await wReq('DELETE', `/api/notes/${aliceNoteId}`, null, aliceJar);
   await wReq('DELETE', `/api/categories/${aliceCatId}`, null, aliceJar);
-  }  // end if (USE_PRISMA) 多用户隔离
 
-  console.log('\n13. 伪造 JWT 401 (Prisma 模式)');
-  if (USE_PRISMA) {
-    fakeJar.setCookie('qm_access=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOjk5OTksInR5cGUiOiJhY2Nlc3MiLCJpYXQiOjE3ODIzODc2NzYsImV4cCI6OTk5OTk5OTk5OX0.fakesignature; Path=/', 'localhost', '/api/notes');
-    const fake = await req('GET', '/api/notes', null, fakeJar);
-    ok('伪造 token 401', fake.status === 401);
-  } else {
-    console.log('  - 跳过 (pool 模式不强制鉴权)');
-  }
+  console.log('\n13. 伪造 JWT 401');
+  fakeJar.setCookie('qm_access=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOjk5OTksInR5cGUiOiJhY2Nlc3MiLCJpYXQiOjE3ODIzODc2NzYsImV4cCI6OTk5OTk5OTk5OX0.fakesignature; Path=/', 'localhost', '/api/notes');
+  const fake = await req('GET', '/api/notes', null, fakeJar);
+  ok('伪造 token 401', fake.status === 401);
 
-  console.log('\n14. /api/auth/refresh (Prisma 模式)');
-  if (USE_PRISMA) {
-    const refreshJar = new CookieJar();
-    await req('POST', '/api/auth/login', { username: 'admin', password: 'password' }, refreshJar);
-    const beforeRefresh = refreshJar.getCookie('qm_refresh')?.value;
-    const refresh = await wReq('POST', '/api/auth/refresh', null, refreshJar);
-    ok('refresh 200', refresh.status === 200);
-    const afterRefresh = refreshJar.getCookie('qm_refresh')?.value;
-    ok('refresh token 变化 (含 jti 随机)', beforeRefresh && afterRefresh && beforeRefresh !== afterRefresh);
-    const afterUse = await req('GET', '/api/auth/me', null, refreshJar);
-    ok('refresh 后 access 仍有效 (me 200)', afterUse.status === 200);
-  } else {
-    console.log('  - 跳过 (pool 模式)');
-  }
+  console.log('\n14. /api/auth/refresh');
+  const refreshJar = new CookieJar();
+  await req('POST', '/api/auth/login', { username: 'admin', password: 'password' }, refreshJar);
+  const beforeRefresh = refreshJar.getCookie('qm_refresh')?.value;
+  const refresh = await wReq('POST', '/api/auth/refresh', null, refreshJar);
+  ok('refresh 200', refresh.status === 200);
+  const afterRefresh = refreshJar.getCookie('qm_refresh')?.value;
+  ok('refresh token 变化 (含 jti 随机)', beforeRefresh && afterRefresh && beforeRefresh !== afterRefresh);
+  const afterUse = await req('GET', '/api/auth/me', null, refreshJar);
+  ok('refresh 后 access 仍有效 (me 200)', afterUse.status === 200);
 
-  console.log('\n15. 登出 (Prisma 模式)');
-  if (USE_PRISMA) {
-    const logoutJar = new CookieJar();
-    await req('POST', '/api/auth/login', { username: 'admin', password: 'password' }, logoutJar);
-    const logout = await wReq('POST', '/api/auth/logout', null, logoutJar);
-    ok('logout 200', logout.status === 200);
-    const afterLogout = await req('GET', '/api/auth/me', null, logoutJar);
-    ok('登出后 /me 401', afterLogout.status === 401);
-  } else {
-    console.log('  - 跳过 (pool 模式)');
-  }
+  console.log('\n15. 登出');
+  const logoutJar = new CookieJar();
+  await req('POST', '/api/auth/login', { username: 'admin', password: 'password' }, logoutJar);
+  const logout = await wReq('POST', '/api/auth/logout', null, logoutJar);
+  ok('logout 200', logout.status === 200);
+  const afterLogout = await req('GET', '/api/auth/me', null, logoutJar);
+  ok('登出后 /me 401', afterLogout.status === 401);
 
   console.log(`\n=== ${pass} 通过, ${fail} 失败 ===`);
   process.exit(fail > 0 ? 1 : 0);

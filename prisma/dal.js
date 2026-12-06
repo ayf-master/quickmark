@@ -58,6 +58,42 @@ async function clearPasswordResetToken(userId, prisma) {
   });
 }
 
+/** 写入邮箱验证码哈希与过期时间 */
+async function setEmailVerificationCode(userId, tokenHash, expiresAt, prisma) {
+  return prisma.user.update({
+    where: { id: userId },
+    data: { emailVerifyToken: tokenHash, emailVerifyExpires: expiresAt }
+  });
+}
+
+/** 标记邮箱已验证, 并清除验证码 */
+async function markEmailVerified(userId, prisma) {
+  return prisma.user.update({
+    where: { id: userId },
+    data: {
+      emailVerifiedAt: new Date(),
+      emailVerifyToken: null,
+      emailVerifyExpires: null
+    }
+  });
+}
+
+/** 记录当前有效的 refresh token jti (轮换时覆盖旧值) */
+async function setRefreshJti(userId, jti, prisma) {
+  return prisma.user.update({
+    where: { id: userId },
+    data: { refreshJti: jti }
+  });
+}
+
+/** 清除 refresh token jti (登出 / 改密码时吊销会话) */
+async function clearRefreshJti(userId, prisma) {
+  return prisma.user.update({
+    where: { id: userId },
+    data: { refreshJti: null }
+  });
+}
+
 /** 更新密码哈希 */
 async function updatePassword(userId, passwordHash, prisma) {
   return prisma.user.update({
@@ -507,6 +543,32 @@ async function deleteFeedback(id, prisma) {
   return prisma.feedback.delete({ where: { id } });
 }
 
+// ===== 上传文件 =====
+async function createUpload({ filename, userId, size, mimeType }, prisma) {
+  return prisma.upload.create({
+    data: { filename, userId, size, mimeType }
+  });
+}
+
+async function getUploadUsage(userId, prisma) {
+  return prisma.upload.aggregate({
+    where: { userId },
+    _count: { id: true },
+    _sum: { size: true }
+  });
+}
+
+async function listUploadsBefore(cutoff, prisma) {
+  return prisma.upload.findMany({
+    where: { createdAt: { lt: cutoff } },
+    orderBy: { createdAt: 'asc' }
+  });
+}
+
+async function deleteUploadRecord(id, prisma) {
+  return prisma.upload.delete({ where: { id } });
+}
+
 module.exports = {
   // 用户
   findUserByUsername,
@@ -515,6 +577,10 @@ module.exports = {
   setPasswordResetToken,
   findUserByResetToken,
   clearPasswordResetToken,
+  setEmailVerificationCode,
+  markEmailVerified,
+  setRefreshJti,
+  clearRefreshJti,
   updatePassword,
   createUser,
   // 工具
@@ -533,5 +599,9 @@ module.exports = {
   deleteCategory,
   createFeedback,
   listFeedback,
-  deleteFeedback
+  deleteFeedback,
+  createUpload,
+  getUploadUsage,
+  listUploadsBefore,
+  deleteUploadRecord
 };
