@@ -1,12 +1,12 @@
-# 04 · 后端 API 与双数据访问层
+# 04 · 后端 API 与单轨数据访问层
 
-> 目标：看懂 `server.js` 的请求处理链，以及 `dal.js` 如何用「双实现 + 统一映射」同时支持原生池和 Prisma。
+> 目标：看懂 `server.js` 的请求处理链，以及 `dal.js` 如何用 Prisma + `userId` 首参做多租户隔离。
 
 ## 4.1 server.js 中间件链（执行顺序就是安全顺序）
 
 ```js
 // server.js（链路精简）
-requireEnv('DB_PASSWORD');     // 缺密码直接启动失败，fail-fast
+requireEnv('DATABASE_URL');    // 缺连接串直接启动失败，fail-fast
 requireJwtSecret();            // JWT_SECRET < 32 字符启动失败
 
 app.use(helmet());             // 安全响应头（CSP 关闭，因要内联 SVG/style）
@@ -18,10 +18,8 @@ app.use('/api/auth', authRouter);
 app.use('/api/feedback', feedbackRouter);
 app.use(rateLimit({ windowMs: 60000, max: 100 }));  // 全局 100 次/分钟/IP
 
-if (USE_PRISMA) {
-  app.use('/api', requireAuth);          // 除白名单外都要登录
-  app.use('/api', csrfProtection);       // 写操作校验 CSRF
-}
+app.use('/api', requireAuth);            // 除白名单外都要登录
+app.use('/api', csrfProtection);         // 写操作校验 CSRF
 // 静态资源 + SPA 回退
 app.use('/uploads', express.static(UPLOAD_DIR));
 app.use(express.static('dist'));
@@ -53,32 +51,23 @@ app.put('/notes/:id', async (req, res) => {
 
 `req.user.id` 来自 `attachUser` 解析的 Cookie，确保**永远以当前登录用户身份查库**——与 DAL 的 `userId` 首参配合，构成双保险。
 
-## 4.3 双数据访问层：USE_PRISMA 开关
+## 4.3 单轨数据访问层：Prisma DAL
 
-`dal.js` 顶部：
+早期 `server.js` 用 `USE_PRISMA` 在原生 `mysql2` 池和 Prisma 之间切换。原生池分支没有 `user_id` 过滤，存在越权风险，2026-12-01 已整体移除。
 
-```js
-const USE_PRISMA = process.env.USE_PRISMA === '1';
-// 原生池路径：
-const pool = mysql.createPool({ host, user, password, database, waitForConnections: true });
-// Prisma 路径：
-const prisma = new PrismaClient();
-```
-
-每个导出函数内部按开关选实现，但**返回结构一致**（都过 `formatNote`）：
+现在 `dal.js` 只有一条实现路径：
 
 ```js
-async function listNotes(userId, opts) {
-  return USE_PRISMA
-    ? listNotesPrisma(userId, opts)
-    : listNotesPool(userId, opts);
+async function listNotes(userId, opts, prisma) {
+  // prisma 由 client-init.js 提供单例
+  return prisma.note.findMany({ where: { userId, ... } });
 }
 ```
 
-**为什么双实现？**
-- 原生 `mysql2` 池：本地开发、需要精细控制 SQL（如 FULLTEXT 中文检索），延迟低。
-- Prisma：生产环境类型安全、迁移方便、关联处理稳健。
-- 两条路返回字段完全一致，路由层、前端零改动切换。
+三个关键约定：
+- 每个导出函数第一个参数是 `userId`，查询里强制带属主条件。
+- 返回结构统一过 `formatNote()` 映射成前端熟悉的字段。
+- 路由层只传 `userId` 和请求参数，不接触 SQL 或连接池。
 
 ## 4.4 getDescendantIds：BFS 取分类所有后代
 
@@ -144,5 +133,5 @@ async function searchNoteIds(userId, q) {
 
 - 中间件顺序 = 安全顺序：`attachUser` → `requireAuth` → `csrfProtection` → 路由。
 - `req.user.id` 是唯一身份来源，攻击者无法越权。
-- DAL 双实现（原生池 / Prisma）由 `USE_PRISMA` 切换，返回统一结构。
+- DAL 单轨走 Prisma，所有查询以 `userId` 首参做属主过滤，返回统一结构。
 - BFS 取后代、LEFT JOIN 计数、FULLTEXT ngram + LIKE 兜底——都是「正确且稳健」的 SQL 写法。

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  clampWidths,
   resizeSidebar,
   resizeList,
   MIN_SIDEBAR,
@@ -87,5 +88,11 @@ describe('三栏布局宽度计算', () => {
       delta: EXPAND_DRAG + 1, listWidth: 340, noteListCollapsed: true, avail: 1000, collapsedDrag: 0
     });
     expect(r.noteListCollapsed).toBe(false);
+  });
+
+  it('视口变窄时只压缩列表，再压分类栏', () => {
+    expect(clampWidths(700, 300, 600)).toEqual({ sidebarWidth: 300, listWidth: 600 });
+    expect(clampWidths(1200, 400, 600)).toEqual({ sidebarWidth: 400, listWidth: 480 });
+    expect(clampWidths(900, 400, 600)).toEqual({ sidebarWidth: 360, listWidth: 220 });
   });
 });

@@ -1,16 +1,28 @@
 const express = require('express');
 const router = express.Router();
 const dal = require('./dal');
-const { requireAuth } = require('./auth');
+const rateLimit = require('express-rate-limit');
+const { requireAuth, csrfProtection } = require('./auth');
+
+const feedbackLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  message: { error: '反馈提交过于频繁, 请 1 小时后再试' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
 
 function getPrisma(req) { return req.app.locals.prisma; }
 
 // POST /api/feedback - 提交反馈 (任意用户)
-router.post('/', async (req, res) => {
+router.post('/', feedbackLimiter, async (req, res) => {
   try {
     const { content, contact } = req.body;
     if (!content || !content.trim()) {
       return res.status(400).json({ error: '请填写反馈内容' });
+    }
+    if (content.length > 5000) {
+      return res.status(400).json({ error: '反馈内容不能超过 5000 字' });
     }
     const feedback = await dal.createFeedback({
       content: content.trim(),
@@ -38,7 +50,7 @@ router.get('/', requireAuth, async (req, res) => {
 });
 
 // DELETE /api/feedback/:id - 删除反馈 (仅 admin)
-router.delete('/:id', requireAuth, async (req, res) => {
+router.delete('/:id', requireAuth, csrfProtection, async (req, res) => {
   try {
     if (req.user?.role !== 'admin') return res.status(403).json({ error: '无权限' });
     await dal.deleteFeedback(parseInt(req.params.id), getPrisma(req));

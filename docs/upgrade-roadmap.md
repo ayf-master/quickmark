@@ -8,28 +8,35 @@
 
 ## 实际进度快照（截至 2026-10-26）
 
-原路线图把工作切成阶段 0–7 + P2。截至今日，**主体功能线（0–6）已全部完成**，监控线（7）完成 Pino + Sentry（env-gated）+ 健康检查增强 + pm2 日志轮转；Prometheus 指标端点尚未做。另外补了一整条"工程质量 D 线"（原路线图没规划，属上线前补课）：测试基座、CI、E2E、安全清理、分支保护。
+原路线图把工作切成阶段 0–7 + P2。截至今日，**主体功能线（0–6）已全部完成**，监控线（7）完成 Pino + 前后端 Sentry（env-gated）+ 健康检查增强 + pm2 日志轮转 + Prometheus `/metrics`。另外补了一整条"工程质量 D 线"（原路线图没规划，属上线前补课）：测试基座、CI、E2E、安全清理、分支保护。
 
 | 原阶段 | 主题 | 现状 |
 |--------|------|------|
 | 0 | 配置管理 | ✅ 完成（.env + .gitignore + 启停校验 requireEnv） |
 | 1 | 前端拆分 Vue3+Vite | ✅ 完成（src/ 多 SFC + Vite 工程） |
 | 2 | 数据库迁移工具 | ✅ 完成（Prisma + prisma/migrations/） |
-| 3 | ORM 替换直写 SQL | ✅ 完成（prisma/dal.js，双轨 pool 回退保留） |
+| 3 | ORM 替换直写 SQL | ✅ 完成（prisma/dal.js 单轨，2026-12-01 移除 pool 回退分支） |
 | 4 | 鉴权 + 安全 | ✅ 完成（users 表 + JWT + helmet + rate-limit + CSRF） |
 | 5 | 旧数据迁移 + 收尾 | ✅ 完成（owner_id 归属，legacy 关闭） |
 | 6 | 缓存 Redis | ✅ 完成（src/utils/cache.js + ioredis，优雅降级） |
-| 7 | 监控 / 日志 | 🟡 部分：Pino ✅、Sentry(env-gated) ✅、健康检查增强 ✅、pm2 日志轮转 ✅；Prometheus 指标端点 ⬜ |
+| 7 | 监控 / 日志 | ✅ 完成：Pino、前后端 Sentry(env-gated)、健康检查增强、pm2 日志轮转、Prometheus `/metrics`（受控开放） |
 
 ### 工程质量 D 线（原路线图未规划，上线前补课，已全部完成）
 - **D1 测试基座**：Vitest 80 个单测 + happy-dom；`pool:'vmForks'` 解决沙箱 RPC 阻塞。
 - **D2 CI 门禁**：GitHub Actions `ci.yml`，`npm ci` → prisma generate → vitest → SM-2 → build → Playwright → 上传 dist 产物；Playwright 走国内镜像加速。
 - **D3 E2E**：Playwright 桌面(1440×900)+手机(Pixel 5) 双视口，7 个用例（登录 / 自动保存 / 桌面拖拽 / 移动长按），接口全 mock。
-- **D4 可观测性**：后端 Sentry（仅 `SENTRY_DSN` 存在时启用，无 DSN 零开销）；`/api/health` 增强（db 状态 / uptime / version / timestamp，DB 挂返回 500 让 LB 判死）；服务器 `pm2-logrotate`（10M 轮转、保留 30、压缩）。
+- **D4 可观测性**：后端 Sentry（`SENTRY_DSN` 存在时启用）；前端 Sentry（`VITE_SENTRY_DSN` 存在时启用，无 DSN 时 SDK 被摇树掉，上报前过滤 PII，CSP 自动放行 DSN origin）；`/metrics`（`METRICS_ENABLED=1` 才开放，token 或本机回环鉴权，含进程 / HTTP / DB 指标）；`/api/health` 增强（db 状态 / uptime / version / timestamp，DB 挂返回 500 让 LB 判死）；服务器 `pm2-logrotate`（10M 轮转、保留 30、压缩）。
 - **安全清理（公开仓库前）**：仓库内硬编码密钥清零；生产 DB 密码 + QQ SMTP 授权码已轮换；`.env` 不入库。
 - **分支保护**：master 已开保护（强制 PR + CI 通过 + 管理员也遵守，禁止强推 / 删分支）。
 
-> 启用提示：Sentry 需在 `.env` 配 `SENTRY_DSN` 才会真正上报（未配则全程 no-op，不影响性能）；Prometheus 指标端点（`/metrics`）是阶段 7 里唯一未做的项，需要时再补 `prom-client`。
+> 启用提示：后端配 `SENTRY_DSN`、前端配 `VITE_SENTRY_DSN` 才会真正上报（未配则 no-op，前端 SDK 连产物体积都不增加）；`/metrics` 需 `METRICS_ENABLED=1`，远程抓取还要配 `METRICS_TOKEN`，否则只放行本机回环。
+
+### 2026-12-01 安全与数据收口
+- 安全：验证码改 `crypto.randomInt` + 显式 `ALLOW_DEV_CODE` 才回显；reset 加限流；refresh token 通过 `users.refresh_jti` 真正轮换/吊销；bcrypt 8→10；Markdown 预览接 DOMPurify；上传改内存态 + 文件魔数校验，禁 SVG；auth/feedback 补齐限流与 DELETE 的 CSRF。
+- 数据：`scripts/backup-db.sh` / `restore-db.sh`（每日定时 + 14 天保留 + gzip 校验）；启动脚本去掉 `--accept-data-loss`；早期迁移改为幂等；`db/init.js` 改走 `prisma db push`；CI 加 `prisma validate`。
+- 单轨：删除 `USE_PRISMA` 开关与全部 pool 业务分支，所有 API 统一走 Prisma DAL；集成测试脚本改为 `npm run test:integration`。
+- 2026-12-06 安全收尾：启用 helmet CSP（主题内联脚本用 SHA-256 哈希放行）；`TRUST_PROXY` 环境变量化；500 错误统一脱敏；上传记录归属用户并加配额与过期清理；新增邮箱验证端点（默认不阻断登录，`REQUIRE_EMAIL_VERIFICATION=1` 才强制）。
+- 部署前需确认生产 `.env` 增加 `NODE_ENV=production`，并配置备份定时任务（见 `DEPLOY_GUIDE.md` 附录 B）。
 
 ---
 
@@ -379,10 +386,10 @@ model Note {
 
 #### 任务
 - [ ] 注册 Sentry 账号，建项目
-- [ ] `npm install @sentry/node @sentry/vue`
-- [ ] 后端 `server.js` 启动时 init Sentry
-- [ ] 前端 `main.js` init Sentry Vue
-- [ ] 全局 `try/catch` 上报 + unhandledRejection 兜底
+- [x] `npm install @sentry/node @sentry/vue`
+- [x] 后端 `server.js` 启动时 init Sentry
+- [x] 前端 `main.js` init Sentry Vue（`src/utils/frontend-sentry.js`，env-gated + PII 过滤）
+- [x] 全局 `try/catch` 上报 + unhandledRejection 兜底（后端进程级钩子；前端 SDK 自动捕获）
 
 #### 验收
 - 故意 throw 一个错 → Sentry dashboard 5 秒内看到
@@ -391,11 +398,11 @@ model Note {
 ### 7.3 指标（Prometheus）
 
 #### 任务
-- [ ] `npm install prom-client`
-- [ ] 创建 `src/utils/metrics.js`：
+- [x] `npm install prom-client`
+- [x] 创建 `src/utils/metrics.js`：
   - 默认指标（CPU / 内存 / event loop lag）
   - 自定义：HTTP 请求计数、API 延迟、笔记数、用户数
-- [ ] `GET /metrics` 端点（Prometheus 抓取）
+- [x] `GET /metrics` 端点（`METRICS_ENABLED` + token / 回环鉴权）
 - [ ] `docker run -d -p 9090:9090 prom/prometheus`
 - [ ] Grafana 加 panel（HTTP QPS / 错误率 / 慢接口）
 
@@ -449,6 +456,6 @@ model Note {
 - ~~CI/CD（GitHub Actions）~~ → ✅ 已完成（见 D2）
 - Docker Compose 部署文件 → ✅ 已有（docker-compose.yml）
 - README / 用户文档
-- Prometheus 指标端点 `/metrics`（阶段 7 唯一未做项）
+- Grafana 面板（`/metrics` 已就绪，面板待部署后配）
 
 做完主体 + D 线后，按上面优先级排 P2。

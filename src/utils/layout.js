@@ -29,6 +29,15 @@ export const EXPAND_DRAG = 36;   // 收起后往回拖多少距离才重新拉�
  * @param {number} s.avail 左两栏可用总宽 = 视口宽 - MIN_EDITOR
  * @returns 新的状态 (不含 delta)
  */
+export function clampWidths(viewportWidth, sidebarWidth, listWidth) {
+  if (viewportWidth <= 720) return { sidebarWidth, listWidth };
+  const avail = viewportWidth - MIN_EDITOR;
+  if (avail >= sidebarWidth + listWidth) return { sidebarWidth, listWidth };
+  const list = Math.max(MIN_LIST, avail - sidebarWidth);
+  const sidebar = Math.max(MIN_SIDEBAR, avail - list);
+  return { sidebarWidth: sidebar, listWidth: list };
+}
+
 export function resizeSidebar(s) {
   const { delta, sidebarWidth, listWidth, pairTotal, avail } = s;
   let collapsedDrag = s.collapsedDrag || 0;

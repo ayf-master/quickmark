@@ -28,6 +28,11 @@ jobs:
       - name: 生成 Prisma client
         run: npx prisma generate
 
+      - name: 校验 Prisma schema
+        run: npx prisma validate
+        env:
+          DATABASE_URL: mysql://ci:ci@127.0.0.1:3306/ci
+
       - name: 单元测试 (vitest)
         run: npm test
 

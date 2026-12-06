@@ -553,15 +553,16 @@
 
 <script setup>
 import { ref, computed, watch, onBeforeUnmount, nextTick, onMounted } from 'vue';
-import markdownit from 'markdown-it';
 import { store } from '@/store';
 import { features, refreshDueNotes, removeDueNote } from '@/store/features.js';
 import API from '@/api/index.js';
 import { uploadImageFile } from '@/utils/content';
 import ImageAnnotator from '@/components/ImageAnnotator.vue';
-import wikiPlugin from '@/utils/markdown-it-wiki';
-import { renderAnnotations } from '@/utils/markdown-it-annotations';
 import { findNoteByTitle } from '@/utils/wiki-link';
+import { createPreviewRenderer, renderPreview } from '@/utils/preview-renderer';
+import { extractImageUrls } from '@/utils/markdown-images';
+import { findOrderedListMerge, renumberOrderedList } from '@/utils/ordered-list';
+import { useMarkdownToolbar } from '@/composables/useMarkdownToolbar';
 import BacklinkPanel from '@/components/BacklinkPanel.vue';
 // 计划甘特表: 数据存于 store.editPlanData, 不污染笔记正文
 
@@ -569,6 +570,18 @@ const titleInput = ref(null);
 const contentInput = ref(null);
 const plainInput = ref(null);
 const fileInput = ref(null);
+const {
+  mdInsert,
+  toggleHeading,
+  toggleUnorderedList,
+  toggleOrderedList,
+  toggleBold,
+  toggleItalic,
+  toggleStrikethrough,
+  toggleInlineCode,
+  toggleCodeBlock,
+  mdInsertLink
+} = useMarkdownToolbar(() => contentInput.value);
 const categoryEditorVisible = ref(false);
 const linkInputText = ref('');
 const linkInputRef = ref(null);
@@ -746,19 +759,6 @@ function onFullscreenTouchEnd(e) {
   if (dx < 0) goFullscreenNext();
   else goFullscreenPrev();
 }
-// 从 Markdown 原文提取所有图片 URL
-function extractImageUrls(markdown) {
-  const urls = [];
-  const mdRe = /!\[.*?\]\(([^)]+)\)/g;
-  let m;
-  while ((m = mdRe.exec(markdown)) !== null) urls.push(m[1]);
-  const htmlRe = /<img[^>]+src="([^"]+)"/gi;
-  while ((m = htmlRe.exec(markdown)) !== null) {
-    if (!urls.includes(m[1])) urls.push(m[1]);
-  }
-  return urls;
-}
-
 // 全屏浮层出现时自动聚焦（响应键盘事件）
 watch(fullscreenImage, (val) => {
   if (val) {
@@ -1006,37 +1006,7 @@ function annotateComment() {
 
 // markdown-it 实例
 const md = ref(null);
-if (typeof markdownit === 'function') {
-  md.value = markdownit({
-    html: true,
-    linkify: true,
-    typographer: true,
-    breaks: true
-  });
-  md.value.use(wikiPlugin);
-
-  // 自定义图片渲染：外包容器 + 放大按钮
-  md.value.renderer.rules.image = (tokens, idx) => {
-    const token = tokens[idx];
-    const src = token.attrGet('src') || '';
-    const alt = token.content || '';
-    const title = token.attrGet('title') || '';
-    const titleAttr = title ? ` title="${title}"` : '';
-    const imgHtml = `<img src="${src}" alt="${alt}"${titleAttr} loading="lazy">`;
-    const escapedSrc = src.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    return `<div class="img-wrapper">
-      ${imgHtml}
-      <button class="img-zoom-btn" data-img-src="${escapedSrc}" type="button" aria-label="放大图片">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="11" cy="11" r="8"/>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-          <line x1="11" y1="8" x2="11" y2="14"/>
-          <line x1="8" y1="11" x2="14" y2="11"/>
-        </svg>
-      </button>
-    </div>`;
-  };
-}
+md.value = createPreviewRenderer();
 
 const panelStyle = computed(() => {
   if (store.isDesktop || store.isTablet) {
@@ -1049,18 +1019,7 @@ const panelStyle = computed(() => {
 
 
 // 实时渲染 Markdown 预览 + 标注 (安全包裹 try-catch)
-const renderedPreview = computed(() => {
-  try {
-    const src = store.editContent || '';
-    if (!md.value) return '';
-    return renderAnnotations(md.value.render(src));
-  } catch (e) {
-    console.warn('Markdown 渲染失败:', e.message, '→ 回退原文');
-    return '<pre style="white-space:pre-wrap;word-break:break-word">' +
-           (store.editContent || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') +
-           '</pre>';
-  }
-});
+const renderedPreview = computed(() => renderPreview(md.value, store.editContent));
 
 function catStyle(cat) {
   const active = store.editCategoryIds.includes(cat.id);
@@ -1093,28 +1052,7 @@ const orderedListMerge = ref(null);
 function checkOrderedListMerge() {
   const ta = store.editMode === 'markdown' ? contentInput.value : null;
   if (!ta) { orderedListMerge.value = null; return; }
-  const pos = ta.selectionStart;
-  const value = store.editContent;
-  if (!value) { orderedListMerge.value = null; return; }
-  const curLineStart = value.lastIndexOf('\n', pos - 1) + 1;
-  const nextNl = value.indexOf('\n', curLineStart);
-  const curLineEnd = nextNl === -1 ? value.length : nextNl;
-  const curLine = value.slice(curLineStart, curLineEnd);
-  const curM = curLine.match(/^(\d+)\.\s+/);
-  // 需要前一行也存在有序前缀
-  if (!curM || curLineStart === 0) { orderedListMerge.value = null; return; }
-  const curNum = parseInt(curM[1], 10);
-  const prevLineStart = value.lastIndexOf('\n', curLineStart - 2) + 1;
-  const prevLine = value.slice(prevLineStart, curLineStart - 1);
-  const prevM = prevLine.match(/^(\d+)\.\s+/);
-  if (!prevM) { orderedListMerge.value = null; return; }
-  const prevNum = parseInt(prevM[1], 10);
-  // 当前行序号不是前一行的续号 → 是重新开始的 → 提供合并
-  if (curNum !== prevNum + 1) {
-    orderedListMerge.value = { lineStart: curLineStart, targetNum: prevNum + 1, prevNum };
-  } else {
-    orderedListMerge.value = null;
-  }
+  orderedListMerge.value = findOrderedListMerge(store.editContent, ta.selectionStart);
 }
 
 function mergeOrderedList() {
@@ -1122,33 +1060,13 @@ function mergeOrderedList() {
   if (!merge || !contentInput.value) return;
   const ta = contentInput.value;
   const value = store.editContent;
-  // 从合并行开始，收集所有连续的有序行
-  const lines = [];
-  let pos = merge.lineStart;
-  while (pos < value.length) {
-    const nl = value.indexOf('\n', pos);
-    const lineEnd = nl === -1 ? value.length : nl;
-    const line = value.slice(pos, lineEnd);
-    if (!/^(\d+)\.\s+/.test(line)) break;
-    lines.push({ start: pos, end: lineEnd, content: line });
-    if (nl === -1) break;
-    pos = nl + 1;
-  }
-  if (lines.length === 0) { orderedListMerge.value = null; return; }
+  const newContent = renumberOrderedList(value, merge);
+  if (newContent === value) { orderedListMerge.value = null; return; }
   // 手动记录撤销历史
   if (historyReady && value !== historyPrevContent) {
     historyUndo.push({ content: historyPrevContent, cursor: ta.selectionStart });
     if (historyUndo.length > 100) historyUndo.shift();
     historyRedo.length = 0;
-  }
-  let newContent = value;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    const m = l.content.match(/^(\d+)\.\s+/);
-    if (m) {
-      const prefix = (merge.targetNum + i) + '. ';
-      newContent = newContent.slice(0, l.start) + prefix + l.content.slice(m[0].length) + newContent.slice(l.end);
-    }
   }
   historyPrevContent = newContent;
   historyLastTime = Date.now();
@@ -1258,263 +1176,6 @@ function switchMode(target) {
 
 // ===== Markdown 工具栏操作 =====
 
-// 在当前光标处插入文本 (替换当前选区)
-// 在当前光标处插入文本 (替换当前选区)
-// 修复 cursor 位置 bug: 原来 cursor = start + prefix.length + selected.length
-//   会停在 prefix 后, suffix (如 "](url)") 还在后面, 下次插入会嵌进 suffix 前
-//   表现为多图粘贴时 markdown 嵌套: ![a![b![c(...)
-// 改为 cursor = start + newText.length, 让光标停在完整 newText 末尾
-function mdInsert(prefix, suffix, placeholder) {
-  const ta = contentInput.value;
-  if (!ta) return;
-  ta.focus();
-  const start = ta.selectionStart;
-  const end = ta.selectionEnd;
-  const selected = ta.value.slice(start, end) || placeholder || '';
-  const before = ta.value.slice(0, start);
-  const after = ta.value.slice(end);
-  const newText = prefix + selected + (suffix || '');
-  ta.value = before + newText + after;
-  const cursor = start + newText.length;
-  ta.setSelectionRange(cursor, cursor);
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-
-// 整行前缀 (在当前行开头插入)
-function mdInsertLine(prefix, suffix, placeholder) {
-  const ta = contentInput.value;
-  if (!ta) return;
-  ta.focus();
-  const start = ta.selectionStart;
-  // 找当前行起点
-  const lineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
-  const before = ta.value.slice(0, lineStart);
-  const lineEnd = ta.value.indexOf('\n', start);
-  const actualLineEnd = lineEnd === -1 ? ta.value.length : lineEnd;
-  const currentLine = ta.value.slice(lineStart, actualLineEnd) || placeholder || '';
-  const after = ta.value.slice(actualLineEnd);
-  const newText = prefix + currentLine + (suffix || '');
-  ta.value = before + newText + after;
-  const cursor = lineStart + prefix.length + currentLine.length;
-  ta.setSelectionRange(cursor, cursor);
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-
-// 切换当前行标题级别 (1-6) — 切换语义, 替代旧的 mdInsert 插入语义
-function toggleHeading(level) {
-  const ta = contentInput.value;
-  if (!ta) return;
-  ta.focus();
-  const start = ta.selectionStart;
-  // 找当前行起止
-  const lineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
-  const nlIdx = ta.value.indexOf('\n', start);
-  const lineEnd = nlIdx === -1 ? ta.value.length : nlIdx;
-  const currentLine = ta.value.slice(lineStart, lineEnd);
-  // 提取现有标题前缀
-  const m = currentLine.match(/^(#{1,6})\s+/);
-  const hadPrefix = m ? m[0].length : 0;
-  const cleaned = hadPrefix ? currentLine.slice(hadPrefix) : currentLine;
-  const newPrefix = '#'.repeat(level) + ' ';
-  // toggle 关闭: 行原本就是这个级别 → 清除前缀还原成普通行
-  const isSameLevel = m && m[1].length === level;
-  // 空行时插入占位符, 方便用户接着打字
-  const placeholder = '标题' + level;
-  const newLine = isSameLevel
-    ? (cleaned || '')
-    : (newPrefix + (cleaned || placeholder));
-  const before = ta.value.slice(0, lineStart);
-  const after = ta.value.slice(lineEnd);
-  ta.value = before + newLine + after;
-  // 光标定位到行尾 (Word/语雀 习惯)
-  const newCursor = lineStart + newLine.length;
-  ta.setSelectionRange(newCursor, newCursor);
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-
-// 切换无序列表: 有前缀去掉, 无前缀加上; 有序可交叉切换（支持多行选中）
-function toggleUnorderedList() {
-  const ta = contentInput.value;
-  if (!ta) return;
-  ta.focus();
-  const start = ta.selectionStart;
-  const end = ta.selectionEnd;
-
-  // 确定选中区域覆盖的行范围
-  const firstLineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
-  const actualEnd = start === end ? start : end;
-  const lastNl = ta.value.indexOf('\n', actualEnd);
-  const lastLineEnd = lastNl === -1 ? ta.value.length : lastNl;
-
-  // 收集所有受影响的行（统一单行/多行）
-  const lines = [];
-  let pos = firstLineStart;
-  while (pos <= lastLineEnd) {
-    const nextNl = ta.value.indexOf('\n', pos);
-    if (nextNl === -1 || nextNl > lastLineEnd) {
-      if (lastLineEnd > pos) lines.push({ start: pos, end: lastLineEnd });
-      break;
-    }
-    if (nextNl > pos) lines.push({ start: pos, end: nextNl });
-    pos = nextNl + 1;
-  }
-  if (lines.length === 0) return;
-
-  const allOrdered = lines.every(l => /^(\d+)\.\s+/.test(ta.value.slice(l.start, l.end)));
-  const allUnordered = lines.every(l => /^([-*+])\s+/.test(ta.value.slice(l.start, l.end)));
-
-  if (allOrdered) {
-    // 有序 → 无序（交叉切换）
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const l = lines[i];
-      const content = ta.value.slice(l.start, l.end);
-      const m = content.match(/^(\d+)\.\s+/);
-      if (m) {
-        ta.value = ta.value.slice(0, l.start) + '- ' + content.slice(m[0].length) + ta.value.slice(l.end);
-      }
-    }
-  } else if (allUnordered) {
-    // 全部去掉无序前缀（取消列表）
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const l = lines[i];
-      const content = ta.value.slice(l.start, l.end);
-      const m = content.match(/^([-*+])\s+/);
-      if (m) {
-        ta.value = ta.value.slice(0, l.start) + content.slice(m[0].length) + ta.value.slice(l.end);
-      }
-    }
-  } else {
-    // 全部加上无序前缀
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const l = lines[i];
-      const content = ta.value.slice(l.start, l.end);
-      ta.value = ta.value.slice(0, l.start) + '- ' + content + ta.value.slice(l.end);
-    }
-  }
-
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-
-// 切换有序列表: 有前缀去掉, 无前缀加上编号; 无序可交叉切换（支持多行选中）
-function toggleOrderedList() {
-  const ta = contentInput.value;
-  if (!ta) return;
-  ta.focus();
-  const start = ta.selectionStart;
-  const end = ta.selectionEnd;
-
-  const firstLineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
-  const actualEnd = start === end ? start : end;
-  const lastNl = ta.value.indexOf('\n', actualEnd);
-  const lastLineEnd = lastNl === -1 ? ta.value.length : lastNl;
-
-  // 收集所有受影响的行（统一单行/多行）
-  const lines = [];
-  let pos = firstLineStart;
-  while (pos <= lastLineEnd) {
-    const nextNl = ta.value.indexOf('\n', pos);
-    if (nextNl === -1 || nextNl > lastLineEnd) {
-      if (lastLineEnd > pos) lines.push({ start: pos, end: lastLineEnd });
-      break;
-    }
-    if (nextNl > pos) lines.push({ start: pos, end: nextNl });
-    pos = nextNl + 1;
-  }
-  if (lines.length === 0) return;
-
-  const allUnordered = lines.every(l => /^([-*+])\s+/.test(ta.value.slice(l.start, l.end)));
-  const allOrdered = lines.every(l => /^(\d+)\.\s+/.test(ta.value.slice(l.start, l.end)));
-
-  if (allUnordered) {
-    // 无序 → 有序（交叉切换），自动编序号
-    let num = 1;
-    if (firstLineStart > 0) {
-      const prevLineStart = ta.value.lastIndexOf('\n', firstLineStart - 2) + 1;
-      const prevLine = ta.value.slice(prevLineStart, firstLineStart - 1);
-      const prevNum = prevLine.match(/^(\d+)\.\s+/);
-      if (prevNum) num = parseInt(prevNum[1], 10) + 1;
-    }
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const l = lines[i];
-      const content = ta.value.slice(l.start, l.end);
-      const m = content.match(/^([-*+])\s+/);
-      if (m) {
-        const prefix = (num + i) + '. ';
-        ta.value = ta.value.slice(0, l.start) + prefix + content.slice(m[0].length) + ta.value.slice(l.end);
-      }
-    }
-  } else if (allOrdered) {
-    // 全部去掉有序前缀（取消列表）
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const l = lines[i];
-      const content = ta.value.slice(l.start, l.end);
-      const m = content.match(/^(\d+)\.\s+/);
-      if (m) {
-        ta.value = ta.value.slice(0, l.start) + content.slice(m[0].length) + ta.value.slice(l.end);
-      }
-    }
-  } else {
-    // 全部加上有序前缀（从下往上）
-    let baseNum = 1;
-    if (firstLineStart > 0) {
-      const prevLineStart = ta.value.lastIndexOf('\n', firstLineStart - 2) + 1;
-      const prevLine = ta.value.slice(prevLineStart, firstLineStart - 1);
-      const prevNum = prevLine.match(/^(\d+)\.\s+/);
-      if (prevNum) baseNum = parseInt(prevNum[1], 10) + 1;
-    }
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const l = lines[i];
-      const content = ta.value.slice(l.start, l.end);
-      const prefix = (baseNum + i) + '. ';
-      ta.value = ta.value.slice(0, l.start) + prefix + content + ta.value.slice(l.end);
-    }
-  }
-
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-
-// ===== 行内格式切换 (有标记去掉, 无标记加上) =====
-function toggleInline(prefix, suffix) {
-  const ta = contentInput.value;
-  if (!ta) return;
-  ta.focus();
-  const start = ta.selectionStart;
-  const end = ta.selectionEnd;
-  const before = ta.value.slice(0, start);
-  const selected = ta.value.slice(start, end);
-  const after = ta.value.slice(end);
-  if (start === end) {
-    // 无选区: 插入空标记, 光标放中间
-    ta.value = before + prefix + suffix + after;
-    ta.setSelectionRange(start + prefix.length, start + prefix.length);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-  // 检查选中内容本身是否已被包裹 (选中了标记+文字, 如 **text**)
-  if (selected.startsWith(prefix) && selected.endsWith(suffix) && selected.length > prefix.length + suffix.length) {
-    const inner = selected.slice(prefix.length, -suffix.length);
-    ta.value = before + inner + after;
-    ta.setSelectionRange(start, start + inner.length);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-  // 检查上下文是否已包裹 (标记在选区外面, 和 wrapAnnotation 一样的逻辑)
-  if (before.endsWith(prefix) && after.startsWith(suffix)) {
-    ta.value = before.slice(0, -prefix.length) + selected + after.slice(suffix.length);
-    ta.setSelectionRange(start - prefix.length, start - prefix.length + selected.length);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-  // 包裹选中文本
-  ta.value = before + prefix + selected + suffix + after;
-  ta.setSelectionRange(start + prefix.length, start + prefix.length + selected.length);
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-function toggleBold() { toggleInline('**', '**'); }
-function toggleItalic() { toggleInline('*', '*'); }
-function toggleStrikethrough() { toggleInline('~~', '~~'); }
-
-// 切换引用: 行首有 > 则去掉, 无则加上（支持多行）
 function toggleQuote() {
   const ta = contentInput.value;
   if (!ta) return;
@@ -1575,114 +1236,6 @@ function toggleQuote() {
   });
 }
 
-// 切换行内代码: 有 ` 则去掉, 无则加上（上下文感知, 和粗体/斜体一样）
-function toggleInlineCode() {
-  const ta = contentInput.value;
-  if (!ta) return;
-  ta.focus();
-  const start = ta.selectionStart;
-  const end = ta.selectionEnd;
-  const before = ta.value.slice(0, start);
-  const selected = ta.value.slice(start, end);
-  const after = ta.value.slice(end);
-
-  if (start === end) {
-    ta.value = before + '``' + after;
-    ta.setSelectionRange(start + 1, start + 1);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-
-  // 选中了标记+文字: ``code`` 或 `code`
-  if (selected.startsWith('`') && selected.endsWith('`') && selected.length > 2) {
-    const inner = selected.slice(1, -1);
-    ta.value = before + inner + after;
-    ta.setSelectionRange(start, start + inner.length);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-
-  // 上下文已包裹: `code` 选中了中间的 code
-  if (before.endsWith('`') && after.startsWith('`')) {
-    ta.value = before.slice(0, -1) + selected + after.slice(1);
-    ta.setSelectionRange(start - 1, start - 1 + selected.length);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-
-  // 包裹
-  ta.value = before + '`' + selected + '`' + after;
-  ta.setSelectionRange(start + 1, start + 1 + selected.length);
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-
-// 切换代码块: 有 ``` 环绕则去掉, 无则加上
-function toggleCodeBlock() {
-  const ta = contentInput.value;
-  if (!ta) return;
-  ta.focus();
-  const start = ta.selectionStart;
-  const lineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
-  const nlIdx = ta.value.indexOf('\n', start);
-  const lineEnd = nlIdx === -1 ? ta.value.length : nlIdx;
-  const currentLine = ta.value.slice(lineStart, lineEnd);
-
-  // 检查前后行是否 ``` 包围
-  const prevLineStart = lineStart > 0 ? ta.value.lastIndexOf('\n', lineStart - 2) + 1 : -1;
-  const prevLine = prevLineStart >= 0 ? ta.value.slice(prevLineStart, lineStart - 1) : '';
-  const nextNl = ta.value.indexOf('\n', lineEnd + 1);
-  const nextLine = nextNl > 0 ? ta.value.slice(lineEnd + 1, nextNl) : '';
-  const prevIsFence = prevLine.trim() === '```';
-  const nextIsFence = nextLine.trim() === '```';
-
-  if (prevIsFence && nextIsFence) {
-    // 去掉上下包围的 ``` 行
-    const beforeFence = prevLineStart >= 0 ? ta.value.slice(0, prevLineStart) : '';
-    const afterFence = ta.value.slice(nextNl);
-    ta.value = beforeFence + currentLine + afterFence;
-    const newCursor = beforeFence.length;
-    ta.setSelectionRange(newCursor, newCursor + currentLine.length);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-
-  // 当前行本身就是 ``` 行 → 去掉本行
-  if (/^```/.test(currentLine.trim())) {
-    const before = ta.value.slice(0, lineStart);
-    const after = ta.value.slice(lineEnd + 1); // 跳过换行符
-    ta.value = before + after;
-    ta.setSelectionRange(lineStart, lineStart);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-
-  // 包裹为代码块
-  const before = ta.value.slice(0, lineStart);
-  const after = ta.value.slice(lineEnd);
-  const newText = '```\n' + (currentLine || '代码') + '\n```';
-  ta.value = before + newText + after;
-  const cursor = lineStart + 4 + (currentLine || '代码').length;
-  ta.setSelectionRange(cursor, cursor);
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-
-// 包裹选中文本
-function mdWrap(prefix, suffix, placeholder) {
-  const ta = contentInput.value;
-  if (!ta) return;
-  ta.focus();
-  const start = ta.selectionStart;
-  const end = ta.selectionEnd;
-  const selected = ta.value.slice(start, end) || placeholder || '';
-  const before = ta.value.slice(0, start);
-  const after = ta.value.slice(end);
-  const newText = prefix + selected + suffix;
-  ta.value = before + newText + after;
-  const cursor = start + prefix.length + selected.length;
-  ta.setSelectionRange(cursor, cursor);
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-
 // ===== 工具栏标签字面量 (避免在模板里写 </> 与反引号) =====
 const inlineCodeLabel = '</>';
 const codeBlockLabel = '{}';
@@ -1741,24 +1294,6 @@ async function onFileSelected(e) {
 }
 
 // 插入链接
-function mdInsertLink() {
-  const ta = contentInput.value;
-  if (!ta) return;
-  ta.focus();
-  const start = ta.selectionStart;
-  const end = ta.selectionEnd;
-  const selected = ta.value.slice(start, end) || '链接文字';
-  const url = window.prompt('链接地址:', 'https://');
-  if (!url) return;
-  const before = ta.value.slice(0, start);
-  const after = ta.value.slice(end);
-  const newText = `[${selected}](${url})`;
-  ta.value = before + newText + after;
-  const cursor = start + newText.length;
-  ta.setSelectionRange(cursor, cursor);
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-
 // 间隔重复: 到期笔记在 NoteList 中高亮, 无需自测卡
 
 // ===== 粘贴处理 =====

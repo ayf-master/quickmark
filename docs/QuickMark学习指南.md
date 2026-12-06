@@ -125,7 +125,7 @@ server: {
    │
    ▼
 [server.js 路由] app.post('/api/notes')
-   │  USE_PRISMA=1 时转交给 prisma/dal.js
+   │  统一转交给 prisma/dal.js
    ▼
 [prisma/dal.js] createNote(userId, payload, prisma)
    │  参数校验 → Prisma 写入 MySQL → formatNote 格式化返回
@@ -222,13 +222,10 @@ export default API;
 
 这就是 Express 的精髓：**中间件管道**。你写的鉴权、日志、限流都是管道里的一环（见 §4 的中间件链）。
 
-### 6.2 双轨数据库：原生 SQL vs Prisma ORM
-项目有个特殊设计：**同一个功能有两套实现**，靠环境变量 `USE_PRISMA` 切换。
+### 6.2 单轨数据库：Prisma ORM
+项目经历过「原生 SQL → 双轨对比 → 单轨 Prisma」的演进。早期 `server.js` 里有 `USE_PRISMA` 开关，可在 `mysql2` 连接池与 `prisma/dal.js` 之间切换；原生池分支缺少 `userId` 租户隔离，已在 2026-12-01 移除。
 
-- `USE_PRISMA=0`（默认）：`server.js` 直接用 `mysql2` 连接池 `pool.query('SELECT ...')` 写原生 SQL。
-- `USE_PRISMA=1`：走 `prisma/dal.js`，用 Prisma ORM 操作数据库。
-
-> 为什么这么设计？历史演进：先写原生 SQL，后引入 Prisma 做对比/兜底。学习时**只看 `USE_PRISMA=1` 那条线**（Prisma 是更现代、更推荐的方式），把 `server.js` 里每个路由的 `if (USE_PRISMA) { ... } else { 原生SQL }` 当成「旧实现被折叠起来了」即可。
+现在所有业务 API 统一走 `prisma/dal.js`：路由只调用 `dal.listNotes(userId, ...)` 这类函数，DAL 内部用 Prisma 查询并做属主校验，再通过 `formatNote()` 映射成前端熟悉的字段结构。读文档时按这条线理解即可。
 
 ### 6.3 Prisma 是什么（给前端同学的类比）
 Prisma 是「数据库的 ORM（对象关系映射）」。类比前端：
@@ -308,7 +305,6 @@ DB_NAME=quickmark
 DATABASE_URL="mysql://root:密码@localhost:3306/quickmark"
 JWT_SECRET=一串至少32位随机字符（重要！短了启动直接报错）
 REDIS_URL=redis://localhost:6379
-USE_PRISMA=1
 NODE_ENV=development
 ```
 

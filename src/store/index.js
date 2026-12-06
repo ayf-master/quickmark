@@ -4,6 +4,7 @@
 import { reactive, computed, watch } from 'vue';
 import API from '@/api/index.js';
 import { detectContentMode } from '@/utils/content.js';
+import { stripHtml, formatTime } from '@/utils/text.js';
 import * as layout from '@/utils/layout.js';
 import {
   parseWikiLinks,
@@ -21,6 +22,7 @@ export const ONBOARDING_TOTAL_STEPS = 6;
 let autoSaveTimer = null;
 let toastTimer = null;
 let searchTimer = null;
+let lastSaveErrorToastAt = 0;
 
 // --- viewport tracking ---
 const viewport = reactive({
@@ -707,62 +709,88 @@ export const store = reactive({
     store.noteForward = [];
   },
 
+  _buildSaveSnapshot() {
+    if (!store.editingNote || !store.editingNote.id) return null;
+    let content = (store.editContent || '')
+      .replace(/<!--\s*qm-links:[\s\S]*?-->\s*/g, '')
+      .replace(/<!--\s*qm-plan:[\s\S]*?-->\s*/g, '')
+      .trim();
+    const links = [...(store.editLinks || [])];
+    if (links.length > 0) {
+      content += '\n<!-- qm-links:' + JSON.stringify(links) + ' -->';
+    }
+    return {
+      noteId: store.editingNote.id,
+      title: store.editTitle || '无标题',
+      content,
+      categoryIds: [...(store.editCategoryIds || [])],
+      planData: store.editPlanData || null
+    };
+  },
+
+  _applySavedSnapshot(snapshot, result) {
+    if (store.editingNote && store.editingNote.id === snapshot.noteId) {
+      Object.assign(store.editingNote, result || {}, {
+        title: snapshot.title,
+        content: snapshot.content,
+        category_ids: [...snapshot.categoryIds],
+        planData: snapshot.planData
+      });
+    }
+    const idx = store.notes.findIndex(n => n.id === snapshot.noteId);
+    if (idx !== -1) {
+      const catNames = snapshot.categoryIds
+        .map(cid => store.categories.find(c => c.id === cid)?.name)
+        .filter(Boolean);
+      store.notes[idx] = {
+        ...store.notes[idx],
+        title: snapshot.title,
+        content: snapshot.content,
+        category_ids: [...snapshot.categoryIds],
+        category_names: catNames,
+        planData: snapshot.planData
+      };
+    }
+  },
+
+  async _persistSnapshot(snapshot, options = {}) {
+    if (!snapshot) return false;
+    try {
+      const result = await API.updateNote(snapshot.noteId, {
+        title: snapshot.title,
+        content: snapshot.content,
+        category_ids: snapshot.categoryIds,
+        planData: snapshot.planData
+      });
+      store._applySavedSnapshot(snapshot, result);
+      return true;
+    } catch (err) {
+      console.error('保存笔记失败:', err);
+      const now = Date.now();
+      if (!options.silent && now - lastSaveErrorToastAt > 30_000) {
+        lastSaveErrorToastAt = now;
+        store.showToast('保存失败，请检查网络后重试', 'error');
+      }
+      return false;
+    }
+  },
+
   // 切换笔记前 fire-and-forget 保存当前编辑 (不阻塞 openNote)
   // 与 closeEditor 的差别: 这里不清空 editingNote/editingContent (因为 openNote 会立即覆盖)
   // 含 qm-links 标记序列化, 字段一致
   // 用 async/await 而不是 .then(): await 一个非 Promise 值 (如测试 mock 返回 undefined)
   // 也是合法的, 天然防御, 不会因为 API 返回非 Promise 就崩
   async _persistCurrentEdit() {
-    if (!store.editingNote || !store.editingNote.id) return;
-    // 关键: 必须在 await 之前快照所有状态
-    // 调用方 openNote 是 fire-and-forget, await 返回时 store.editTitle / editCategoryIds
-    // 已经被换成"新笔记"的值了, 若此时再读会污染老笔记的本地条目
-    const noteId = store.editingNote.id;
-    const snapTitle = store.editTitle || '无标题';
-    const snapCategoryIds = [...(store.editCategoryIds || [])];
-    let content = store.editContent || '';
-    const links = [...store.editLinks];
-    if (links.length > 0) {
-      content = content.replace(/<!--\s*qm-links:[\s\S]*?-->\s*/g, '').trim()
-        + '\n<!-- qm-links:' + JSON.stringify(links) + ' -->';
-    }
-    try {
-      await API.updateNote(noteId, {
-        title: snapTitle,
-        content,
-        category_ids: snapCategoryIds
-      });
-      // 同步本地 store 状态, 防止 loadNotes() 覆盖丢失
-      const idx = store.notes.findIndex(n => n.id === noteId);
-      if (idx !== -1) {
-        const catNames = snapCategoryIds
-          .map(cid => store.categories.find(c => c.id === cid)?.name)
-          .filter(Boolean);
-        store.notes[idx] = {
-          ...store.notes[idx],
-          title: snapTitle,
-          content,
-          category_ids: [...snapCategoryIds],
-          category_names: catNames
-        };
-      }
-    } catch (err) {
-      console.warn('切换前保存老笔记失败:', err);
-    }
+    // 快照必须在 await 之前完成: openNote 是 fire-and-forget,
+    // await 返回时 store 里的标题/分类已经是新笔记的值了
+    const snapshot = store._buildSaveSnapshot();
+    if (!snapshot) return false;
+    return store._persistSnapshot(snapshot);
   },
 
   closeEditor() {
     store.cancelAutoSave();
-    // 嵌入链接到内容中再保存
-    let saveContent = store.editContent || '';
-    const links = [...store.editLinks];
-    if (links.length > 0) {
-      saveContent = (saveContent.replace(/<!--\s*qm-links:[\s\S]*?-->\s*/g, '').trim())
-        + '\n<!-- qm-links:' + JSON.stringify(links) + ' -->';
-    }
-    const snapshot = store.editingNote
-      ? { id: store.editingNote.id, title: store.editTitle, content: saveContent, catIds: [...store.editCategoryIds] }
-      : null;
+    const snapshot = store._buildSaveSnapshot();
     store.editingNote = null;
     store.editTitle = '';
     store.editContent = '';
@@ -771,84 +799,21 @@ export const store = reactive({
     store.editLinks = [];
     store.editMode = 'markdown';
     store.editorPreviewVisible = true;
-    if (snapshot && snapshot.id) {
-      API.updateNote(snapshot.id, {
-        title: snapshot.title || '无标题',
-        content: snapshot.content || '',
-        category_ids: snapshot.catIds
-      }).then(() => {
-        const idx = store.notes.findIndex(n => n.id === snapshot.id);
-        if (idx !== -1) {
-          const catNames = snapshot.catIds
-            .map(cid => store.categories.find(c => c.id === cid)?.name)
-            .filter(Boolean);
-          store.notes[idx] = {
-            ...store.notes[idx],
-            title: snapshot.title || '无标题',
-            content: snapshot.content || '',
-            category_ids: [...snapshot.catIds],
-            category_names: catNames
-          };
-        }
-        store.loadCategories();
-      }).catch(err => console.error('关闭笔记保存失败:', err));
+    if (snapshot) {
+      store._persistSnapshot(snapshot).then(ok => {
+        if (ok) store.loadCategories();
+      });
     }
   },
 
   async saveCurrentNote() {
-    if (!store.editingNote || !store.editingNote.id) return;
-    const noteId = store.editingNote.id;
-    // 构建内容: 去掉旧链接/计划标记, 追加当前链接
-    let content = (store.editContent || '')
-      .replace(/<!--\s*qm-links:[\s\S]*?-->\s*/g, '')
-      .replace(/<!--\s*qm-plan:[\s\S]*?-->\s*/g, '')
-      .trim();
-    if (store.editLinks && store.editLinks.length > 0) {
-      content += '\n<!-- qm-links:' + JSON.stringify(store.editLinks) + ' -->';
-    }
-    const data = {
-      title: store.editTitle || '无标题',
-      content: content,
-      category_ids: [...(store.editCategoryIds || [])],
-      planData: store.editPlanData || null
-    };
-    // 快照: await 之后 store.editCategoryIds 可能已被切换笔记改掉
-    const snapCategoryIds = [...data.category_ids];
-    try {
-      const result = await API.updateNote(noteId, data);
-      // 用 try-catch 包裹写入操作, 防止 editingNote 已被 closeEditor 置空时抛错
-      try {
-        if (store.editingNote && store.editingNote.id === noteId) {
-          Object.assign(store.editingNote, result, {
-            category_ids: snapCategoryIds
-          });
-        }
-        const idx = store.notes.findIndex(n => n.id === noteId);
-        if (idx !== -1) {
-          const catNames = snapCategoryIds
-            .map(cid => store.categories.find(c => c.id === cid)?.name)
-            .filter(Boolean);
-          store.notes[idx] = {
-            ...store.notes[idx],
-            title: data.title,
-            content: data.content,
-            category_ids: [...snapCategoryIds],
-            category_names: catNames,
-            planData: data.planData
-          };
-        }
-      } catch (e) {
-        console.warn('保存后写入本地状态失败 (无碍):', e.message);
-      }
-    } catch (err) {
-      console.error('保存失败:', err);
-    }
+    return store._persistSnapshot(store._buildSaveSnapshot());
   },
 
   async forceSave() {
-    await store.saveCurrentNote();
+    const ok = await store.saveCurrentNote();
     await store.loadCategories();
-    store.showToast('已保存');
+    store.showToast(ok ? '已保存' : '保存失败', ok ? undefined : 'error');
   },
 
   async deleteCurrentNote() {
@@ -973,6 +938,22 @@ export const store = reactive({
     }
   },
 
+  flushAutoSave() {
+    if (!autoSaveTimer) return false;
+    store.cancelAutoSave();
+    const snapshot = store._buildSaveSnapshot();
+    if (!snapshot) return false;
+    API.updateNoteKeepalive(snapshot.noteId, {
+      title: snapshot.title,
+      content: snapshot.content,
+      category_ids: snapshot.categoryIds,
+      planData: snapshot.planData
+    }).then(ok => {
+      if (!ok) store._persistSnapshot(snapshot);
+    });
+    return true;
+  },
+
   // ===== Category operations =====
   editCategory(cat) {
     store.showEditCategoryDialog = true;
@@ -1036,26 +1017,9 @@ export const store = reactive({
   },
 
   // ===== Utils =====
-  stripHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.innerHTML = text;
-    return div.textContent || div.innerText || '';
-  },
+  stripHtml,
 
-  formatTime(ts) {
-    if (!ts) return '';
-    const d = new Date(ts.replace(' ', 'T'));
-    const now = new Date();
-    const diff = now - d;
-    const dayMs = 24 * 60 * 60 * 1000;
-    if (diff < dayMs && d.getDate() === now.getDate()) {
-      return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    }
-    if (diff < 2 * dayMs) return '昨天';
-    if (diff < 7 * dayMs) return Math.floor(diff / dayMs) + '天前';
-    return d.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
-  }
+  formatTime
 });
 
 // Auto-save watchers
@@ -1069,13 +1033,9 @@ watch(() => store.isDesktop, (desktop) => {
 
 // 窗口变窄时钳制三栏宽度, 保证 分类栏+列表 不挤爆编辑器 (手机端单栏不需要)
 function clampLayoutWidths() {
-  if (viewport.width <= 720) return;
-  const avail = viewport.width - layout.MIN_EDITOR;
-  if (avail >= store.sidebarWidth + store.listWidth) return;
-  let list = Math.max(layout.MIN_LIST, avail - store.sidebarWidth);
-  let sidebar = Math.max(layout.MIN_SIDEBAR, avail - list);
-  if (sidebar !== store.sidebarWidth) store.setSidebarWidth(sidebar);
-  if (list !== store.listWidth) store.setListWidth(list);
+  const next = layout.clampWidths(viewport.width, store.sidebarWidth, store.listWidth);
+  if (next.sidebarWidth !== store.sidebarWidth) store.setSidebarWidth(next.sidebarWidth);
+  if (next.listWidth !== store.listWidth) store.setListWidth(next.listWidth);
 }
 if (typeof window !== 'undefined') {
   window.addEventListener('resize', clampLayoutWidths, { passive: true });
