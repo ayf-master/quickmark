@@ -233,10 +233,15 @@ function buildImportPlan(entries, options = {}) {
     }
   }
 
-  if (mdFiles.length === 0) throw badRequest('没有找到 Markdown 文件（.md）');
+  if (mdFiles.length === 0 && !options.allowEmpty) {
+    throw badRequest('没有找到 Markdown 文件（.md）');
+  }
 
   // 整包是一个文件夹时 (Obsidian 导出的 vault), 去掉这层根目录, 免得所有分类都嵌在它下面
-  const root = commonRoot(mdFiles.map(f => f.segs));
+  // 混入 docx 时由调用方先算好根目录传进来, 保证两种文件落在同一层分类
+  const root = options.root !== undefined
+    ? options.root
+    : commonRoot(mdFiles.map(f => f.segs));
   const strip = segs => (root ? segs.slice(1) : segs);
 
   const imageIndex = new Map(); // key → { segs, data }
@@ -326,11 +331,24 @@ function rewriteMarkdown(content, noteFolder, getUrl, isImageTarget) {
 
 async function importBundle({ userId, files, prisma, saveAttachment, options = {} }) {
   const entries = [];
+  const docxFiles = [];
   const skipped = [];
 
   for (const file of files || []) {
     const name = String(file.originalname || file.name || '');
     const lower = name.toLowerCase();
+    // .docx 本身也是 zip(PK 魔数), 必须先按扩展名分流, 否则会被当成压缩包拆开
+    if (lower.endsWith('.docx')) {
+      if (!isZipBuffer(file.buffer)) {
+        throw badRequest('「' + name + '」不是有效的 .docx 文件');
+      }
+      docxFiles.push({ name: name.replace(/\\/g, '/'), buffer: file.buffer });
+      continue;
+    }
+    if (lower.endsWith('.docm')) {
+      skipped.push({ name, reason: '不支持带宏的 .docm, 请另存为 .docx' });
+      continue;
+    }
     if (isZipBuffer(file.buffer)) {
       entries.push(...readZipEntries(file.buffer));
       continue;
@@ -344,18 +362,67 @@ async function importBundle({ userId, files, prisma, saveAttachment, options = {
       entries.push({ name: name.replace(/\\/g, '/'), data: file.buffer });
       continue;
     }
-    skipped.push({ name, reason: '只支持 .md 或 .zip' });
+    skipped.push({ name, reason: '只支持 .md / .docx / .zip' });
   }
 
-  const plan = buildImportPlan(entries, options);
+  // 根目录要把 md 与 docx 的路径一起算, 否则同一批文件会掉到不同层级的分类里
+  const allPaths = entries.map(e => String(e.name).split('/').filter(Boolean))
+    .concat(docxFiles.map(f => f.name.split('/').filter(Boolean)));
+  const root = commonRoot(allPaths);
+
+  const plan = buildImportPlan(entries, {
+    ...options,
+    root,
+    allowEmpty: docxFiles.length > 0
+  });
+
   const summary = {
     notes: 0,
     categories: 0,
     tags: 0,
     attachments: 0,
+    documents: 0,
     skipped: skipped.concat(plan.skipped),
     warnings: []
   };
+
+  // ---- docx: 先纯转换成 md (图片留占位符, 等去重之后再决定传不传) ----
+  if (docxFiles.length > 0) {
+    const { docxToMarkdown, splitTitle } = require('./convert-office');
+    for (const doc of docxFiles) {
+      const segs = doc.name.split('/').filter(s => s && s !== '.' && s !== '..');
+      if (segs.length === 0 || segs.some(s => SKIP_SEGMENTS.has(s))) continue;
+      if (plan.notes.length >= MAX_NOTES) {
+        summary.skipped.push({ name: doc.name, reason: `超过单次 ${MAX_NOTES} 篇上限` });
+        continue;
+      }
+      const rel = root ? segs.slice(1) : segs;
+      const folderPath = rel.slice(0, -1).slice(0, MAX_CATEGORY_DEPTH);
+      const filename = rel[rel.length - 1].replace(/\.docx$/i, '');
+      try {
+        const parsed = await docxToMarkdown(doc.buffer);
+        const { title, content } = splitTitle(parsed.markdown, filename);
+        plan.notes.push({
+          title,
+          content,
+          folderPath,
+          tags: [],
+          source: doc.name,
+          fromDocx: true,
+          docImages: parsed.images
+        });
+        if (parsed.warnings.length > 0) {
+          summary.warnings.push(...parsed.warnings.map(w => `${doc.name}: ${w}`));
+        }
+      } catch (err) {
+        summary.skipped.push({ name: doc.name, reason: err.message || 'docx 转换失败' });
+      }
+    }
+  }
+
+  if (plan.notes.length === 0) {
+    throw badRequest('没有找到可导入的 .md / .docx 文件');
+  }
 
   // ---- 分类树: 按路径逐层复用已存在的同名分类 ----
   const catIndex = new Map();
@@ -495,6 +562,18 @@ async function importBundle({ userId, files, prisma, saveAttachment, options = {
     }
   }
 
+  // docx 里的图片: 占位符替换成 /uploads 地址 (只处理真的进了正文的)
+  if (notesToImport.some(note => note.docImages && note.docImages.length > 0)) {
+    const { applyDocxImages } = require('./convert-office');
+    for (const note of notesToImport) {
+      if (!note.docImages || note.docImages.length === 0) continue;
+      const filled = await applyDocxImages(note.content, note.docImages, saveAttachment);
+      note.content = filled.content;
+      summary.attachments += filled.attachments;
+      if (filled.warnings.length > 0) summary.warnings.push(...filled.warnings);
+    }
+  }
+
   const maxPos = await prisma.note.aggregate({ where: { userId }, _max: { position: true } });
   let nextPosition = (maxPos._max.position ?? -1) + 1;
 
@@ -523,6 +602,7 @@ async function importBundle({ userId, files, prisma, saveAttachment, options = {
     });
     nextPosition += 1;
     summary.notes += 1;
+    if (note.fromDocx) summary.documents += 1;
     // 同一次导入里重复出现的同名文件也只留一篇
     existingKeys.add(pathKey + '|' + note.title);
   }

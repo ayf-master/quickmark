@@ -172,6 +172,7 @@ export async function mockAppApis(page, { me = null, emailVerified = false, shar
         categories: 1,
         tags: 1,
         attachments: 0,
+        documents: 0,
         skipped: [{ name: 'README.txt', reason: '只支持 .md 或 .zip' }],
         warnings: [],
         root_stripped: '我的库'

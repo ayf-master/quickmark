@@ -98,6 +98,7 @@ QuickMark 是一个**多用户、支持 Markdown 的云端笔记应用**，定�
 | Wiki 链接 / 反链 | `utils/wiki-link.js`、`BacklinkPanel.vue` | `[[笔记名]]` 互链，自动算反链；悬空链接点一下就能建同名笔记 |
 | 公开只读分享 | `dal.js` 分享段、`ShareView.vue`、`/api/share/:token` | `/s/<token>` 免登录只读；24 字符随机 token、可设有效期、撤销立即生效、`no-store` + `noindex` |
 | Markdown / Obsidian 导入 | `prisma/import-markdown.js`、`ImportDialog.vue`、`/api/import/markdown` | 自研 zip 解包（含 GBK 文件名）+ front-matter 解析；文件夹 → 分类、`tags` → 标签、`![[图片]]` 改写为 `/uploads`；同名笔记可跳过 |
+| Word 文档转换 | `prisma/convert-office.js`、`image-type.js` | `.docx` 直接拖进导入框 → mammoth 转 HTML（中文「标题 1/2」样式映射）→ turndown 转 Markdown；表格首行补 `<th>`、内嵌图片先去重再上传，`.docm` 明确拒绝 |
 | 编辑器自动保存 | `NoteEditor.vue` + `store` | 1s 防抖、切笔记前同步快照保存 |
 
 ---

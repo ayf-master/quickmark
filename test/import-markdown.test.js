@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
 import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 
 // 该模块是后端 CommonJS, 用 createRequire 直接加载, 避免 Vite 的 CJS→ESM 转换差异
 const require = createRequire(import.meta.url);
@@ -11,8 +14,18 @@ const {
   toTagList,
   buildImportPlan,
   resolveImageRef,
-  rewriteMarkdown
+  rewriteMarkdown,
+  importBundle
 } = require('../prisma/import-markdown.js');
+
+let docxCache = null;
+function sampleDocx() {
+  if (!docxCache) {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    docxCache = fs.readFileSync(path.join(here, 'fixtures', 'sample-cn.docx'));
+  }
+  return docxCache;
+}
 
 // 手搓一个最小 zip: 校验读的是中央目录而不是靠猜偏移
 // flags 默认 0x800 (声明 UTF-8); nameBytes 可传入 GBK 原始字节, 模拟 Windows 资源管理器压缩
@@ -226,5 +239,96 @@ describe('附件引用重写', () => {
 
   it('找不到的引用原样保留', () => {
     expect(rewriteMarkdown('![[不存在.png]]', [], () => null, () => true)).toBe('![[不存在.png]]');
+  });
+});
+
+// .docx 本身就是 zip: 若先按魔数判成压缩包, 会被拆成 word/document.xml 然后报"没找到 md"
+describe('importBundle - docx 分流', () => {
+  function createFakePrisma() {
+    const state = { notes: [], categories: [], tags: [] };
+    let autoId = 1;
+    return {
+      state,
+      category: {
+        findMany: async () => state.categories,
+        create: async ({ data }) => {
+          const row = { id: 'c' + autoId++, ...data };
+          state.categories.push(row);
+          return row;
+        }
+      },
+      tag: {
+        findMany: async () => state.tags,
+        create: async ({ data }) => {
+          const row = { id: 't' + autoId++, ...data };
+          state.tags.push(row);
+          return row;
+        }
+      },
+      note: {
+        findMany: async () => state.notes,
+        aggregate: async () => ({ _max: { position: null } }),
+        create: async ({ data }) => {
+          const row = {
+            id: 'n' + autoId++,
+            ...data,
+            categories: (data.categories && data.categories.create) || []
+          };
+          state.notes.push(row);
+          return row;
+        }
+      }
+    };
+  }
+
+  it('.docx 不会被当成 zip 拆开, 直接转成一篇笔记', async () => {
+    const prisma = createFakePrisma();
+    const uploaded = [];
+    const summary = await importBundle({
+      userId: 1,
+      prisma,
+      files: [{ originalname: '项目方案.docx', buffer: sampleDocx() }],
+      saveAttachment: async (buffer, meta) => {
+        uploaded.push(meta.ext);
+        return { url: '/uploads/doc-img-' + uploaded.length + meta.ext };
+      },
+      options: { attachments: true, skipDuplicates: true }
+    });
+
+    expect(summary.documents).toBe(1);
+    expect(summary.notes).toBe(1);
+    expect(summary.attachments).toBe(1);
+    expect(summary.skipped).toEqual([]);
+    expect(prisma.state.notes).toHaveLength(1);
+    expect(prisma.state.notes[0].title).toBe('项目方案');
+    expect(prisma.state.notes[0].content).toContain('# 技术方案设计');
+    expect(prisma.state.notes[0].content).toContain('/uploads/doc-img-1.png');
+    // 没有目录前缀时不额外造分类
+    expect(prisma.state.categories).toHaveLength(0);
+
+    // 再导一次: 跳过同名, "转换篇数"也只算真正入库的
+    const again = await importBundle({
+      userId: 1,
+      prisma,
+      files: [{ originalname: '项目方案.docx', buffer: sampleDocx() }],
+      saveAttachment: async () => {
+        throw new Error('不应再上传附件');
+      },
+      options: { attachments: true, skipDuplicates: true }
+    });
+    expect(again.notes).toBe(0);
+    expect(again.documents).toBe(0);
+    expect(again.attachments).toBe(0);
+    expect(again.skipped[0].reason).toBe('同名笔记已存在');
+  });
+
+  it('扩展名是 .docx 但内容不是 zip 时给出明确错误', async () => {
+    await expect(importBundle({
+      userId: 1,
+      prisma: createFakePrisma(),
+      files: [{ originalname: '假的.docx', buffer: Buffer.from('plain text') }],
+      saveAttachment: async () => ({ url: '/uploads/x.png' }),
+      options: {}
+    })).rejects.toThrow(/不是有效的 \.docx/);
   });
 });

@@ -15,7 +15,7 @@
           style="border-bottom: 1px solid var(--border-default);">
           <div>
             <h3 class="text-base font-semibold" style="color: var(--text-primary);">导入 Markdown</h3>
-            <p class="text-xs mt-0.5" style="color: var(--text-tertiary);">支持 Obsidian 仓库、任意 .md 文件或整包 .zip</p>
+            <p class="text-xs mt-0.5" style="color: var(--text-tertiary);">支持 Obsidian 仓库、.md、Word（.docx）或整包 .zip</p>
           </div>
           <button class="btn btn-icon-sm btn-ghost" aria-label="关闭" @click="close">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -37,6 +37,7 @@
             <li>笔记 {{ result.notes }} 篇</li>
             <li>新建分类 {{ result.categories }} 个</li>
             <li v-if="result.tags > 0">新建标签 {{ result.tags }} 个</li>
+            <li v-if="result.documents > 0">转换 Word 文档 {{ result.documents }} 篇</li>
             <li v-if="result.attachments > 0">导入图片 {{ result.attachments }} 张</li>
           </ul>
           <p v-if="result.root_stripped" class="text-xs mt-3" style="color: var(--text-tertiary);">
@@ -70,7 +71,7 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"
                 d="M7 16a4 4 0 01-.88-7.9A5 5 0 1117 8h.5a3.5 3.5 0 010 7H16m-4-4v8m0-8l-3 3m3-3l3 3"/>
             </svg>
-            <p class="text-sm" style="color: var(--text-secondary);">把 .zip 或 .md 拖到这里</p>
+            <p class="text-sm" style="color: var(--text-secondary);">把 .zip / .md / .docx 拖到这里</p>
             <div class="flex items-center justify-center gap-2 mt-3">
               <button type="button" class="btn btn-ghost text-sm" data-import-pick @click="fileInput?.click()">选择文件</button>
               <button type="button" class="btn btn-ghost text-sm" data-import-pick-dir @click="dirInput?.click()">选择文件夹</button>
@@ -78,7 +79,7 @@
           </div>
 
           <input ref="fileInput" type="file" class="hidden" multiple
-            accept=".zip,.md,.markdown" data-import-file-input @change="onPick($event)" />
+            accept=".zip,.md,.markdown,.docx" data-import-file-input @change="onPick($event)" />
           <input ref="dirInput" type="file" class="hidden" webkitdirectory directory multiple
             data-import-dir-input @change="onPick($event)" />
 
@@ -103,6 +104,7 @@
           <ul class="mt-4 text-xs space-y-1.5 leading-relaxed" style="color: var(--text-tertiary);">
             <li>· 文件夹层级会变成分类（最多 6 层）</li>
             <li>· front-matter 的 <code>title</code> / <code>tags</code> 会被识别</li>
+            <li>· Word（.docx）会转成笔记，标题取文件名，正文首行 H1 自动去掉</li>
             <li>· <code>[[双链]]</code> 原样保留，导入后可继续互相跳转</li>
             <li>· <code>.obsidian</code>、<code>.trash</code> 等隐藏目录自动跳过</li>
           </ul>
@@ -170,13 +172,13 @@ function close() {
 function takeFiles(list) {
   const picked = Array.from(list || []);
   if (picked.length === 0) return;
-  const bad = picked.filter(f => !/\.(md|markdown|zip)$/i.test(f.name));
+  const bad = picked.filter(f => !/\.(md|markdown|zip|docx)$/i.test(f.name));
   if (bad.length > 0) {
-    error.value = '只支持 .md / .zip，已忽略 ' + bad.length + ' 个其它文件';
+    error.value = '只支持 .md / .docx / .zip，已忽略 ' + bad.length + ' 个其它文件';
   } else {
     error.value = '';
   }
-  files.value = picked.filter(f => /\.(md|markdown|zip)$/i.test(f.name));
+  files.value = picked.filter(f => /\.(md|markdown|zip|docx)$/i.test(f.name));
 }
 
 function onPick(e) {
