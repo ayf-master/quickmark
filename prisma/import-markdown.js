@@ -11,12 +11,14 @@
  *   - 只导入 .md 与图片; .obsidian/.trash/node_modules 整个跳过
  *   - 附件只上传"正文真的引用了的"图, 不把整包图片都塞进用户配额
  */
-const zlib = require('zlib');
 const { detectImageMeta } = require('./image-type');
+const { badRequest } = require('./errors');
+const {
+  readZipEntries,
+  isZipBuffer,
+  decodeZipName
+} = require('./zip-reader');
 
-const MAX_ENTRIES = 5000;
-const MAX_UNCOMPRESSED = 80 * 1024 * 1024;
-const MAX_ENTRY_BYTES = 20 * 1024 * 1024;
 const MAX_NOTES = 300;
 const MAX_ATTACHMENTS = 200;
 const MAX_CATEGORY_DEPTH = 6;
@@ -32,103 +34,8 @@ const MD_EXTS = new Set(['md', 'markdown']);
 const WIKI_EMBED_RE = /!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g;
 const MD_IMAGE_RE = /!\[([^\]]*)\]\(\s*<?([^)>\s]+)>?(?:\s+"[^"]*")?\s*\)/g;
 
-function badRequest(message, statusCode = 400) {
-  const err = new Error(message);
-  err.statusCode = statusCode;
-  return err;
-}
-
 // ==================== zip ====================
-
-function findEocd(buf) {
-  const start = Math.max(0, buf.length - 22 - 0xffff);
-  for (let i = buf.length - 22; i >= start; i -= 1) {
-    if (buf.readUInt32LE(i) === 0x06054b50) return i;
-  }
-  return -1;
-}
-
-/**
- * zip 里的文件名编码: 规范说"不标 UTF-8 就是 CP437", 但实际上 Windows 资源管理器
- * 压缩中文名时用的是本地代码页 (GBK) 且不置 UTF-8 标志位, 所以这里按
- * "声明 UTF-8 → 试 UTF-8 → 退回 GBK" 三层来, 中文文件夹名才不会变乱码
- */
-function decodeZipName(bytes, flags) {
-  if (flags & 0x800) return bytes.toString('utf8');
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch (e) {
-    try {
-      return new TextDecoder('gbk').decode(bytes);
-    } catch (e2) {
-      return bytes.toString('latin1');
-    }
-  }
-}
-
-function isZipBuffer(buffer) {
-  return Buffer.isBuffer(buffer) && buffer.length >= 4
-    && buffer[0] === 0x50 && buffer[1] === 0x4b && (buffer[2] === 0x03 || buffer[2] === 0x05);
-}
-
-/** 读 zip 中央目录, 返回 [{ name, data }]; 目录项/不支持项直接跳过 */
-function readZipEntries(buffer) {
-  if (!isZipBuffer(buffer) || buffer.length < 22) throw badRequest('不是有效的 zip 文件');
-  const eocd = findEocd(buffer);
-  if (eocd < 0) throw badRequest('zip 文件已损坏或使用了不支持的 zip64 格式');
-
-  const total = buffer.readUInt16LE(eocd + 10);
-  let p = buffer.readUInt32LE(eocd + 16);
-  const entries = [];
-  let totalBytes = 0;
-
-  for (let i = 0; i < total; i += 1) {
-    if (p + 46 > buffer.length || buffer.readUInt32LE(p) !== 0x02014b50) break;
-
-    const flags = buffer.readUInt16LE(p + 8);
-    const method = buffer.readUInt16LE(p + 10);
-    const compSize = buffer.readUInt32LE(p + 20);
-    const uncompSize = buffer.readUInt32LE(p + 24);
-    const nameLen = buffer.readUInt16LE(p + 28);
-    const extraLen = buffer.readUInt16LE(p + 30);
-    const commentLen = buffer.readUInt16LE(p + 32);
-    const localOffset = buffer.readUInt32LE(p + 42);
-    const name = decodeZipName(buffer.slice(p + 46, p + 46 + nameLen), flags);
-    p += 46 + nameLen + extraLen + commentLen;
-
-    if (name.endsWith('/')) continue;
-    // zip64 的三个字段都是 0xFFFFFFFF, 这里不支持 (单个文件 >4GB 的场景)
-    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff) continue;
-    if (uncompSize > MAX_ENTRY_BYTES || compSize > MAX_ENTRY_BYTES) continue;
-    if (localOffset + 30 > buffer.length) continue;
-
-    const localNameLen = buffer.readUInt16LE(localOffset + 26);
-    const localExtraLen = buffer.readUInt16LE(localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
-    const dataEnd = dataStart + compSize;
-    if (dataEnd > buffer.length) continue;
-
-    const raw = buffer.slice(dataStart, dataEnd);
-    let data = null;
-    if (method === 0) {
-      data = raw;
-    } else if (method === 8) {
-      try {
-        data = zlib.inflateRawSync(raw, { maxOutputLength: MAX_ENTRY_BYTES });
-      } catch (e) {
-        continue;
-      }
-    } else {
-      continue; // bzip2/lzma 等格式不支持, 静默跳过
-    }
-
-    totalBytes += data.length;
-    if (totalBytes > MAX_UNCOMPRESSED) throw badRequest('压缩包解压后体积过大, 请分批导入');
-    entries.push({ name: name.replace(/\\/g, '/'), data });
-    if (entries.length >= MAX_ENTRIES) break;
-  }
-  return entries;
-}
+// 读取实现放在 zip-reader.js (docx/pptx 转换器共用), 这里保留同名导出以兼容既有单测
 
 // ==================== front-matter ====================
 
@@ -331,22 +238,30 @@ function rewriteMarkdown(content, noteFolder, getUrl, isImageTarget) {
 
 async function importBundle({ userId, files, prisma, saveAttachment, options = {} }) {
   const entries = [];
-  const docxFiles = [];
+  const officeFiles = [];
   const skipped = [];
 
   for (const file of files || []) {
     const name = String(file.originalname || file.name || '');
     const lower = name.toLowerCase();
-    // .docx 本身也是 zip(PK 魔数), 必须先按扩展名分流, 否则会被当成压缩包拆开
-    if (lower.endsWith('.docx')) {
+    // .docx / .pptx 本身也是 zip(PK 魔数), 必须先按扩展名分流, 否则会被当成压缩包拆开
+    if (lower.endsWith('.docx') || lower.endsWith('.pptx')) {
       if (!isZipBuffer(file.buffer)) {
-        throw badRequest('「' + name + '」不是有效的 .docx 文件');
+        throw badRequest('「' + name + '」不是有效的 ' + lower.slice(-5) + ' 文件');
       }
-      docxFiles.push({ name: name.replace(/\\/g, '/'), buffer: file.buffer });
+      officeFiles.push({
+        name: name.replace(/\\/g, '/'),
+        buffer: file.buffer,
+        ext: lower.endsWith('.docx') ? 'docx' : 'pptx'
+      });
       continue;
     }
-    if (lower.endsWith('.docm')) {
-      skipped.push({ name, reason: '不支持带宏的 .docm, 请另存为 .docx' });
+    if (lower.endsWith('.docm') || lower.endsWith('.pptm')) {
+      skipped.push({ name, reason: `不支持带宏的 ${lower.slice(-5)}, 请另存为无宏版本` });
+      continue;
+    }
+    if (/\.(doc|ppt|pps|pot)$/i.test(lower)) {
+      skipped.push({ name, reason: '不支持 Office 97-2003 格式, 请另存为 .docx / .pptx' });
       continue;
     }
     if (isZipBuffer(file.buffer)) {
@@ -362,18 +277,18 @@ async function importBundle({ userId, files, prisma, saveAttachment, options = {
       entries.push({ name: name.replace(/\\/g, '/'), data: file.buffer });
       continue;
     }
-    skipped.push({ name, reason: '只支持 .md / .docx / .zip' });
+    skipped.push({ name, reason: '只支持 .md / .docx / .pptx / .zip' });
   }
 
-  // 根目录要把 md 与 docx 的路径一起算, 否则同一批文件会掉到不同层级的分类里
+  // 根目录要把 md 与 Office 文档的路径一起算, 否则同一批文件会掉到不同层级的分类里
   const allPaths = entries.map(e => String(e.name).split('/').filter(Boolean))
-    .concat(docxFiles.map(f => f.name.split('/').filter(Boolean)));
+    .concat(officeFiles.map(f => f.name.split('/').filter(Boolean)));
   const root = commonRoot(allPaths);
 
   const plan = buildImportPlan(entries, {
     ...options,
     root,
-    allowEmpty: docxFiles.length > 0
+    allowEmpty: officeFiles.length > 0
   });
 
   const summary = {
@@ -386,10 +301,11 @@ async function importBundle({ userId, files, prisma, saveAttachment, options = {
     warnings: []
   };
 
-  // ---- docx: 先纯转换成 md (图片留占位符, 等去重之后再决定传不传) ----
-  if (docxFiles.length > 0) {
+  // ---- Office: 先纯转换成 md (图片留占位符, 等去重之后再决定传不传) ----
+  if (officeFiles.length > 0) {
     const { docxToMarkdown, splitTitle } = require('./convert-office');
-    for (const doc of docxFiles) {
+    const { pptxToMarkdown } = require('./convert-pptx');
+    for (const doc of officeFiles) {
       const segs = doc.name.split('/').filter(s => s && s !== '.' && s !== '..');
       if (segs.length === 0 || segs.some(s => SKIP_SEGMENTS.has(s))) continue;
       if (plan.notes.length >= MAX_NOTES) {
@@ -398,9 +314,11 @@ async function importBundle({ userId, files, prisma, saveAttachment, options = {
       }
       const rel = root ? segs.slice(1) : segs;
       const folderPath = rel.slice(0, -1).slice(0, MAX_CATEGORY_DEPTH);
-      const filename = rel[rel.length - 1].replace(/\.docx$/i, '');
+      const filename = rel[rel.length - 1].replace(/\.(docx|pptx)$/i, '');
       try {
-        const parsed = await docxToMarkdown(doc.buffer);
+        const parsed = doc.ext === 'pptx'
+          ? pptxToMarkdown(doc.buffer)
+          : await docxToMarkdown(doc.buffer);
         const { title, content } = splitTitle(parsed.markdown, filename);
         plan.notes.push({
           title,
@@ -408,20 +326,20 @@ async function importBundle({ userId, files, prisma, saveAttachment, options = {
           folderPath,
           tags: [],
           source: doc.name,
-          fromDocx: true,
-          docImages: parsed.images
+          fromOffice: true,
+          inlineImages: parsed.images
         });
         if (parsed.warnings.length > 0) {
           summary.warnings.push(...parsed.warnings.map(w => `${doc.name}: ${w}`));
         }
       } catch (err) {
-        summary.skipped.push({ name: doc.name, reason: err.message || 'docx 转换失败' });
+        summary.skipped.push({ name: doc.name, reason: err.message || `${doc.ext} 转换失败` });
       }
     }
   }
 
   if (plan.notes.length === 0) {
-    throw badRequest('没有找到可导入的 .md / .docx 文件');
+    throw badRequest('没有找到可导入的 .md / .docx / .pptx 文件');
   }
 
   // ---- 分类树: 按路径逐层复用已存在的同名分类 ----
@@ -563,11 +481,11 @@ async function importBundle({ userId, files, prisma, saveAttachment, options = {
   }
 
   // docx 里的图片: 占位符替换成 /uploads 地址 (只处理真的进了正文的)
-  if (notesToImport.some(note => note.docImages && note.docImages.length > 0)) {
-    const { applyDocxImages } = require('./convert-office');
+  if (notesToImport.some(note => note.inlineImages && note.inlineImages.length > 0)) {
+    const { applyOfficeImages } = require('./convert-office');
     for (const note of notesToImport) {
-      if (!note.docImages || note.docImages.length === 0) continue;
-      const filled = await applyDocxImages(note.content, note.docImages, saveAttachment);
+      if (!note.inlineImages || note.inlineImages.length === 0) continue;
+      const filled = await applyOfficeImages(note.content, note.inlineImages, saveAttachment);
       note.content = filled.content;
       summary.attachments += filled.attachments;
       if (filled.warnings.length > 0) summary.warnings.push(...filled.warnings);
@@ -602,7 +520,7 @@ async function importBundle({ userId, files, prisma, saveAttachment, options = {
     });
     nextPosition += 1;
     summary.notes += 1;
-    if (note.fromDocx) summary.documents += 1;
+    if (note.fromOffice) summary.documents += 1;
     // 同一次导入里重复出现的同名文件也只留一篇
     existingKeys.add(pathKey + '|' + note.title);
   }

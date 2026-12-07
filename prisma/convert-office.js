@@ -12,15 +12,12 @@ const mammoth = require('mammoth');
 const TurndownService = require('turndown');
 const { gfm } = require('turndown-plugin-gfm');
 const { detectImageMeta } = require('./image-type');
+const { badRequest } = require('./errors');
 
 const MAX_DOCX_BYTES = 20 * 1024 * 1024;
-const PNG_PLACEHOLDER = '__QM_DOCX_IMG_';
-
-function badRequest(message, statusCode = 400) {
-  const err = new Error(message);
-  err.statusCode = statusCode;
-  return err;
-}
+// docx / pptx 共用同一个占位符, 落库前统一由 applyOfficeImages 替换
+const IMAGE_PLACEHOLDER = '__QM_OFFICE_IMG_';
+const PNG_PLACEHOLDER = IMAGE_PLACEHOLDER; // 兼容旧命名
 
 function createTurndown() {
   const td = new TurndownService({
@@ -117,7 +114,7 @@ async function docxToMarkdown(buffer) {
  * 把占位符换成真实 URL（只处理正文里真的出现过的图）
  * saveAttachment(buffer, meta) → { url }
  */
-async function applyDocxImages(markdown, images, saveAttachment) {
+async function applyOfficeImages(markdown, images, saveAttachment) {
   let content = markdown;
   let uploaded = 0;
   const warnings = [];
@@ -134,7 +131,7 @@ async function applyDocxImages(markdown, images, saveAttachment) {
       content = content.split(placeholder).join('');
     }
   }
-  // 兜底: 任何残留占位符都清掉, 别让正文里出现 __QM_DOCX_IMG_1__
+  // 兜底: 任何残留占位符都清掉, 别让正文里出现 __QM_OFFICE_IMG_1__
   content = content.replace(new RegExp(PNG_PLACEHOLDER + '\\d+__', 'g'), '').trim();
   return { content, attachments: uploaded, warnings };
 }
@@ -151,7 +148,7 @@ function splitTitle(markdown, fallbackTitle) {
 /** 一步到位: 转 md + 传图。importBundle 里用的是上面两个分步函数, 这里给脚本/测试用 */
 async function convertDocx(buffer, { saveAttachment, title } = {}) {
   const parsed = await docxToMarkdown(buffer);
-  const filled = await applyDocxImages(parsed.markdown, parsed.images, saveAttachment || (async () => ({ url: '' })));
+  const filled = await applyOfficeImages(parsed.markdown, parsed.images, saveAttachment || (async () => ({ url: '' })));
   const final = splitTitle(filled.content || parsed.markdown, title);
   return {
     title: final.title,
@@ -163,10 +160,12 @@ async function convertDocx(buffer, { saveAttachment, title } = {}) {
 
 module.exports = {
   docxToMarkdown,
-  applyDocxImages,
+  applyOfficeImages,
+  applyDocxImages: applyOfficeImages, // 兼容旧调用
   splitTitle,
   convertDocx,
   createTurndown,
   MAX_DOCX_BYTES,
+  IMAGE_PLACEHOLDER,
   PNG_PLACEHOLDER
 };
