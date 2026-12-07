@@ -303,6 +303,36 @@ app.get('/api/notes/:id', async (req, res) => {
   }
 });
 
+// ==================== 版本历史 ====================
+app.get('/api/notes/:id/revisions', async (req, res) => {
+  try {
+    const prisma = prismaModule.getPrisma();
+    res.json(await dal.listRevisions(req.user.id, req.params.id, prisma));
+  } catch (err) {
+    handleApiError(res, err, '获取版本列表');
+  }
+});
+
+app.get('/api/notes/:id/revisions/:revId', async (req, res) => {
+  try {
+    const prisma = prismaModule.getPrisma();
+    res.json(await dal.getRevision(req.user.id, req.params.id, req.params.revId, prisma));
+  } catch (err) {
+    handleApiError(res, err, '获取版本内容');
+  }
+});
+
+app.post('/api/notes/:id/revisions/:revId/restore', async (req, res) => {
+  try {
+    const prisma = prismaModule.getPrisma();
+    const note = await dal.restoreRevision(req.user.id, req.params.id, req.params.revId, prisma);
+    invalidateNoteCache(req.user.id, req.params.id);
+    res.json(note);
+  } catch (err) {
+    handleApiError(res, err, '恢复版本');
+  }
+});
+
 app.post('/api/notes', async (req, res) => {
   try {
     const prisma = prismaModule.getPrisma();

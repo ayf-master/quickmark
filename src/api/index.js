@@ -300,6 +300,27 @@ const API = {
     if (!resp.ok) throw new Error(json.error || '删除标签失败');
     return json;
   },
+  // ===== 版本历史 =====
+  async listRevisions(noteId) {
+    const resp = await authedFetch('/api/notes/' + noteId + '/revisions');
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '获取版本列表失败');
+    return json;
+  },
+  async getRevision(noteId, revId) {
+    const resp = await authedFetch('/api/notes/' + noteId + '/revisions/' + revId);
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '获取版本失败');
+    return json;
+  },
+  async restoreRevision(noteId, revId) {
+    const resp = await authedFetch('/api/notes/' + noteId + '/revisions/' + revId + '/restore', {
+      method: 'POST'
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '恢复失败');
+    return json;
+  },
   async reorderNotes(ids) {    const resp = await authedFetch('/api/notes/reorder', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },

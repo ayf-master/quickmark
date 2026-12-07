@@ -296,8 +296,7 @@ async function getNote(userId, id, prisma) {
   });
 }
 
-/** 校验标签归属并去重; 传 undefined 返回 [] */
-async function assertOwnedTagIds(userId, tagIds, prisma) {
+/** 校验标签归属并去重; 传 undefined 返回 [] */async function assertOwnedTagIds(userId, tagIds, prisma) {
   if (!Array.isArray(tagIds) || tagIds.length === 0) return [];
   const ids = [...new Set(tagIds.map(t => parseInt(t)).filter(Number.isInteger))];
   if (ids.length === 0) return [];
@@ -383,6 +382,13 @@ async function updateNote(userId, id, { title, content, is_pinned, category_ids,
     err.statusCode = 404;
     throw err;
   }
+  // 真正改了标题/正文才留快照; 只改标签/分类/收藏不产生噪音
+  const willChange = (title !== undefined && title.trim() !== existing.title)
+    || (content !== undefined && content !== existing.content);
+  if (willChange) {
+    await maybeSnapshotRevision(userId, existing, {}, prisma);
+  }
+
   const data = {};
   if (title !== undefined) data.title = title.trim();
   if (content !== undefined) data.content = content;
@@ -638,6 +644,139 @@ function formatNote(note) {
   };
 }
 
+// ==================== 版本历史 (NoteRevision) ====================
+
+const REVISION_WINDOW_MS = 5 * 60 * 1000;   // 5 分钟内的连续保存合并成一版
+const REVISION_MIN_DELTA = 200;             // 或内容长度变化超过 200 字才另起一版
+const REVISION_MAX_PER_NOTE = 50;
+const REVISION_TTL_DAYS = 90;
+
+/** 给"改动前"的笔记状态留一份快照
+ *  force: 回滚前强制留档 (否则回滚后无法撤销)
+ *  返回新建的快照; 被合并/跳过时返回 null */
+async function maybeSnapshotRevision(userId, note, { source = 'auto', force = false } = {}, prisma) {
+  const now = Date.now();
+  const latest = await prisma.noteRevision.findFirst({
+    where: { noteId: note.id, userId },
+    orderBy: { createdAt: 'desc' },
+    select: { createdAt: true, content: true }
+  });
+
+  if (!force && latest) {
+    const withinWindow = now - new Date(latest.createdAt).getTime() < REVISION_WINDOW_MS;
+    const delta = Math.abs((note.content || '').length - (latest.content || '').length);
+    if (withinWindow && delta < REVISION_MIN_DELTA) return null;
+  }
+
+  const rev = await prisma.noteRevision.create({
+    data: {
+      noteId: note.id,
+      userId,
+      title: note.title,
+      content: note.content || '',
+      planData: note.planData ?? undefined,
+      source
+    }
+  });
+
+  // 清理超量旧版 + 过期版本
+  const overflow = await prisma.noteRevision.findMany({
+    where: { noteId: note.id, userId },
+    orderBy: { createdAt: 'desc' },
+    skip: REVISION_MAX_PER_NOTE,
+    select: { id: true }
+  });
+  if (overflow.length > 0) {
+    await prisma.noteRevision.deleteMany({ where: { id: { in: overflow.map(r => r.id) } } });
+  }
+  const cutoff = new Date(now - REVISION_TTL_DAYS * 24 * 60 * 60 * 1000);
+  await prisma.noteRevision.deleteMany({
+    where: { noteId: note.id, userId, createdAt: { lt: cutoff } }
+  });
+
+  return rev;
+}
+
+/** 校验笔记归属 */
+async function assertOwnedNote(userId, noteId, prisma) {
+  const id = parseInt(noteId);
+  const note = await prisma.note.findUnique({ where: { id } });
+  if (!note || note.userId !== userId) {
+    const err = new Error('笔记不存在');
+    err.statusCode = 404;
+    throw err;
+  }
+  return note;
+}
+
+/** GET /api/notes/:id/revisions — 版本列表 (不含正文, 只给长度用于展示) */
+async function listRevisions(userId, noteId, prisma) {
+  const note = await assertOwnedNote(userId, noteId, prisma);
+  const rows = await prisma.noteRevision.findMany({
+    where: { noteId: note.id, userId },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, title: true, source: true, createdAt: true, content: true }
+  });
+  return rows.map(r => ({
+    id: r.id,
+    title: r.title,
+    source: r.source,
+    created_at: r.createdAt,
+    size: (r.content || '').length
+  }));
+}
+
+/** GET /api/notes/:id/revisions/:revId — 单个版本全文 */
+async function getRevision(userId, noteId, revId, prisma) {
+  const note = await assertOwnedNote(userId, noteId, prisma);
+  const rev = await prisma.noteRevision.findFirst({
+    where: { id: parseInt(revId), noteId: note.id, userId }
+  });
+  if (!rev) {
+    const err = new Error('版本不存在');
+    err.statusCode = 404;
+    throw err;
+  }
+  return {
+    id: rev.id,
+    title: rev.title,
+    content: rev.content || '',
+    planData: rev.planData || null,
+    source: rev.source,
+    created_at: rev.createdAt
+  };
+}
+
+/** POST /api/notes/:id/revisions/:revId/restore — 回滚
+ *  回滚前先把当前状态强制存一版, 否则"点错了"就没有退路 */
+async function restoreRevision(userId, noteId, revId, prisma) {
+  const existing = await assertOwnedNote(userId, noteId, prisma);
+  const rev = await prisma.noteRevision.findFirst({
+    where: { id: parseInt(revId), noteId: existing.id, userId }
+  });
+  if (!rev) {
+    const err = new Error('版本不存在');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  await maybeSnapshotRevision(userId, existing, { source: 'restore', force: true }, prisma);
+
+  const note = await prisma.note.update({
+    where: { id: existing.id },
+    data: {
+      title: rev.title,
+      content: rev.content || '',
+      planData: rev.planData ?? Prisma.JsonNull
+    },
+    include: {
+      categories: { include: { category: true } },
+      tags: { include: { tag: true } }
+    }
+  });
+  return formatNote(note);
+}
+
 // ==================== 标签 (Tag) ====================
 
 const MAX_TAGS_PER_USER = 200;
@@ -828,6 +967,10 @@ module.exports = {
   createNote,
   updateNote,
   deleteNote,
+  // 版本历史
+  listRevisions,
+  getRevision,
+  restoreRevision,
   // 分类
   listCategories,
   createCategory,

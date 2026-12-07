@@ -25,6 +25,11 @@ export const TAG_FIXTURES = [
   { id: 2, name: '读书', color: '#10b981', note_count: 1 }
 ];
 
+export const REVISION_FIXTURES = [
+  { id: 11, title: '第一篇笔记', source: 'auto', created_at: '2026-12-07T08:00:00', size: 12 },
+  { id: 12, title: '第一篇笔记', source: 'restore', created_at: '2026-12-06T08:00:00', size: 8 }
+];
+
 export const CATEGORY_FIXTURES = [
   { id: 1, name: '前端', parent_id: null, position: 0, color: '#6366f1' },
   { id: 2, name: '后端', parent_id: null, position: 1, color: '#10b981' }
@@ -51,6 +56,7 @@ export async function mockAppApis(page, { me = null, emailVerified = false } = {
     tagFilters: [],
     searches: [],
     tagCreated: [],
+    restored: [],
     emailVerify: { sent: 0, codes: [] }
   };
 
@@ -109,6 +115,27 @@ export async function mockAppApis(page, { me = null, emailVerified = false } = {
       return route.fulfill({ json: NOTE_FIXTURES });
     }
     return route.fulfill({ json: { ok: true } });
+  });
+
+  // 版本历史: 必须注册在 notes** 之后 (Playwright 后注册的优先), 否则会被上面那条兜底吞掉
+  await page.route(/\/api\/notes\/(\d+)\/revisions(\/\d+)?(\/restore)?$/, route => {
+    const url = new URL(route.request().url());
+    const method = route.request().method();
+
+    const restore = url.pathname.match(/\/revisions\/(\d+)\/restore$/);
+    if (method === 'POST' && restore) {
+      captured.restored.push(restore[1]);
+      return route.fulfill({
+        json: { id: 1, title: '第一篇笔记', content: '<p>历史内容</p>', planData: null, tags: [] }
+      });
+    }
+    const single = url.pathname.match(/\/revisions\/(\d+)$/);
+    if (single) {
+      return route.fulfill({
+        json: { id: Number(single[1]), title: '第一篇笔记', content: '旧版本内容', planData: null }
+      });
+    }
+    return route.fulfill({ json: REVISION_FIXTURES });
   });
 
   return captured;

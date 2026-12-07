@@ -192,14 +192,25 @@
     <div class="flex-1 panel-scroll" v-if="store.editingNote" data-tour="editor-body">
 
       <!-- 标题 -->
-      <div class="px-4 sm:px-6 pt-5 pb-3">
+      <div class="px-4 sm:px-6 pt-5 pb-3 flex items-start gap-2">
         <input type="text"
           v-model="store.editTitle"
           ref="titleInput"
           placeholder="笔记标题..."
-          class="w-full bg-transparent text-2xl font-bold focus:outline-none pb-2"
+          class="flex-1 min-w-0 bg-transparent text-2xl font-bold focus:outline-none pb-2"
           style="color: var(--text-primary);"
           aria-label="笔记标题" />
+        <button type="button"
+          class="btn btn-ghost btn-icon-sm mt-1 flex-shrink-0"
+          title="版本历史"
+          aria-label="版本历史"
+          data-note-history
+          @click="openHistory">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="8" stroke-width="1.8"/>
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8v4l3 2"/>
+          </svg>
+        </button>
       </div>
 
       <!-- 标签 (扁平, 与分类正交) -->
@@ -593,6 +604,65 @@
           @close="closeAnnotator" @save="onAnnotatorSave" />
       </div>
     </Teleport>
+
+    <!-- 版本历史面板 -->
+    <Teleport to="body">
+      <div v-if="historyOpen" class="fixed inset-0 z-[70] flex justify-end"
+        style="background: rgba(0,0,0,0.32);"
+        @click.self="historyOpen = false"
+        data-history-panel>
+        <aside class="h-full flex flex-col"
+          style="width: min(400px, 94vw); background: var(--bg-elevated); border-left: 1px solid var(--border-default);">
+          <header class="flex items-center justify-between px-4 py-3 flex-shrink-0"
+            style="border-bottom: 1px solid var(--border-default);">
+            <div>
+              <h3 class="text-sm font-semibold" style="color: var(--text-primary);">版本历史</h3>
+              <p class="text-xs mt-0.5" style="color: var(--text-tertiary);">每 5 分钟最多留一版，最多 50 版</p>
+            </div>
+            <button class="btn btn-icon-sm btn-ghost" @click="historyOpen = false" aria-label="关闭版本历史">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+              </svg>
+            </button>
+          </header>
+
+          <div class="flex-1 overflow-y-auto" style="min-height: 0;">
+            <p v-if="historyLoading" class="px-4 py-6 text-xs" style="color: var(--text-tertiary);">加载中...</p>
+            <p v-else-if="historyList.length === 0" class="px-4 py-6 text-xs leading-relaxed"
+              style="color: var(--text-tertiary);">
+              还没有历史版本。改动标题或正文并保存后，会自动留下一版。
+            </p>
+            <button v-for="rev in historyList" :key="rev.id"
+              class="w-full text-left px-4 py-3 transition-colors"
+              style="border-bottom: 1px solid var(--border-subtle);"
+              :style="selectedRevision && selectedRevision.id === rev.id ? 'background: var(--bg-hover);' : ''"
+              :data-history-item="rev.id"
+              @click="selectRevision(rev)">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs" style="color: var(--text-secondary);">{{ store.formatTime(rev.created_at) }}</span>
+                <span class="text-xs px-1.5 py-0.5 rounded"
+                  style="background: var(--bg-hover); color: var(--text-tertiary);">
+                  {{ rev.source === 'restore' ? '回滚前存档' : '自动' }}
+                </span>
+              </div>
+              <div class="text-sm mt-1 truncate" style="color: var(--text-primary);">{{ rev.title || '无标题' }}</div>
+              <div class="text-xs mt-0.5" style="color: var(--text-tertiary);">{{ rev.size }} 字</div>
+            </button>
+          </div>
+
+          <div v-if="selectedRevision" class="flex-shrink-0 p-3"
+            style="border-top: 1px solid var(--border-default);">
+            <pre class="text-xs whitespace-pre-wrap rounded-lg p-3 mb-2"
+              style="max-height: 180px; overflow-y: auto; background: var(--bg-input); color: var(--text-secondary); margin: 0 0 8px;"
+              data-history-preview>{{ selectedRevision.content || '（空白内容）' }}</pre>
+            <button class="btn btn-primary text-sm w-full" :disabled="restoring"
+              data-history-restore @click="restoreSelected">
+              {{ restoring ? '恢复中...' : '恢复到这一版' }}
+            </button>
+          </div>
+        </aside>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -684,6 +754,69 @@ async function removeTag(tagId) {
     await store.removeTagFromNote(tagId);
   } catch (e) {
     store.showToast(e.message || '移除标签失败', 'error');
+  }
+}
+
+// ===== 版本历史 =====
+const historyOpen = ref(false);
+const historyLoading = ref(false);
+const historyList = ref([]);
+const selectedRevision = ref(null);
+const restoring = ref(false);
+
+async function openHistory() {
+  const noteId = store.editingNote?.id;
+  if (!noteId) return;
+  historyOpen.value = true;
+  historyLoading.value = true;
+  selectedRevision.value = null;
+  historyList.value = [];
+  try {
+    historyList.value = await API.listRevisions(noteId);
+  } catch (e) {
+    store.showToast(e.message || '加载历史失败', 'error');
+  } finally {
+    historyLoading.value = false;
+  }
+}
+
+async function selectRevision(rev) {
+  const noteId = store.editingNote?.id;
+  if (!noteId) return;
+  try {
+    selectedRevision.value = await API.getRevision(noteId, rev.id);
+  } catch (e) {
+    store.showToast(e.message || '加载版本失败', 'error');
+  }
+}
+
+async function restoreSelected() {
+  const noteId = store.editingNote?.id;
+  if (!noteId || !selectedRevision.value || restoring.value) return;
+  if (!window.confirm('恢复到这个版本？当前内容会先自动存一份历史，随时能再回滚。')) return;
+  restoring.value = true;
+  try {
+    const note = await API.restoreRevision(noteId, selectedRevision.value.id);
+    // 直接改 store 里的编辑态: 会自动触发一次保存, 但内容一致 → 不会再多留快照
+    store.editTitle = note.title;
+    store.editContent = note.content || '';
+    store.editPlanData = note.planData || null;
+    if (store.editingNote) {
+      store.editingNote.title = note.title;
+      store.editingNote.content = note.content || '';
+      store.editingNote.planData = note.planData || null;
+    }
+    const inList = store.notes.find(n => n.id === note.id);
+    if (inList) {
+      inList.title = note.title;
+      inList.content = note.content || '';
+    }
+    historyOpen.value = false;
+    store.showToast('已恢复该版本');
+  } catch (e) {
+    store.showToast(e.message || '恢复失败', 'error');
+  } finally {
+    restoring.value = false;
   }
 }
 // 间隔重复: 使用 features.dueCardMap (共享状态, 与 NoteList 联动)

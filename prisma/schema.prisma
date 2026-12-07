@@ -67,6 +67,8 @@ model Note {
   categories  NoteCategory[]
   // 反向关联: 笔记挂哪些标签
   tags        NoteTag[]
+  // 反向关联: 笔记的历史快照
+  revisions   NoteRevision[]
   // 反向关联: 笔记对应的复习卡 (间隔重复功能, 笔记级粒度)
   reviewCards ReviewCard[]
 
@@ -120,6 +122,26 @@ model NoteTag {
   @@id([noteId, tagId])
   @@index([tagId], name: "idx_notetag_tag_id")
   @@map("note_tags")
+}
+
+// ===== 笔记历史快照 =====
+// 每次真正改动标题/正文前留一份"改动前"的状态, 用于误删/覆盖后回滚
+// 冗余 userId: 清理与鉴权不用 join notes, 代价是写入时多一列
+model NoteRevision {
+  id        Int      @id @default(autoincrement())
+  noteId    Int      @map("note_id")
+  userId    Int      @map("user_id")
+  title     String   @db.VarChar(255)
+  content   String?  @db.Text
+  planData  Json?    @map("plan_data")
+  source    String   @default("auto") @db.VarChar(20) // auto | restore
+  createdAt DateTime @default(now()) @map("created_at")
+
+  note Note @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  @@index([noteId, createdAt], name: "idx_rev_note_time")
+  @@index([userId, createdAt], name: "idx_rev_user_time")
+  @@map("note_revisions")
 }
 
 // ===== 用户表 =====
