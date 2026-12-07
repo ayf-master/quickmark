@@ -37,6 +37,7 @@
 - 单轨：删除 `USE_PRISMA` 开关与全部 pool 业务分支，所有 API 统一走 Prisma DAL；集成测试脚本改为 `npm run test:integration`。
 - 2026-12-06 安全收尾：启用 helmet CSP（主题内联脚本用 SHA-256 哈希放行）；`TRUST_PROXY` 环境变量化；500 错误统一脱敏；上传记录归属用户并加配额与过期清理；新增邮箱验证端点（默认不阻断登录，`REQUIRE_EMAIL_VERIFICATION=1` 才强制）。
 - 2026-12-06 邮箱验证 UI：偏好面板展示邮箱与「已验证/未验证」徽章，支持发送 6 位验证码并提交验证；未配 SMTP 且未开 `ALLOW_DEV_CODE` 时后端返回 503 而不是假装发送成功。
+- 2026-12-07 标签系统（阶段 8 第 1 步）：新增 `tags` / `note_tags` 两表与 `/api/tags` CRUD；`listNotes` 支持 `tag_id` 过滤且先校验标签归属；`PUT /api/notes/:id` 接受 `tag_ids`，按差异写关联（自动保存不会重复 DELETE/INSERT）；侧边栏新增标签区（含计数），编辑器标题下方可搜索/新建/移除标签。E2E 增 2 例。
 - 部署注意：站点当前是**裸 HTTP :3000**，**不要**设 `NODE_ENV=production`（Secure Cookie 会让登录失效）与 `TRUST_PROXY`（无反代时可伪造 XFF）；上 HTTPS + 反代后再打开这两项。
 
 ---

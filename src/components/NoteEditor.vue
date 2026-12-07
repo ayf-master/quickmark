@@ -202,6 +202,51 @@
           aria-label="笔记标题" />
       </div>
 
+      <!-- 标签 (扁平, 与分类正交) -->
+      <div class="px-4 sm:px-6 pb-3 flex items-center gap-2 flex-wrap"
+        style="border-bottom: 1px solid var(--border-subtle);">
+        <span class="text-xs font-medium" style="color: var(--text-tertiary); width: 52px; flex-shrink: 0;">标签</span>
+        <span v-for="tag in currentTags" :key="tag.id"
+          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs"
+          :style="{
+            border: '1px solid ' + (tag.color || 'var(--border-default)'),
+            color: tag.color || 'var(--text-secondary)'
+          }"
+          :data-note-tag="tag.name">
+          {{ tag.name }}
+          <button type="button" class="leading-none hover:opacity-60"
+            :aria-label="'移除标签 ' + tag.name"
+            @click="removeTag(tag.id)">×</button>
+        </span>
+        <div class="relative">
+          <input v-model="tagInput" type="text"
+            class="bg-transparent outline-none text-xs pb-0.5"
+            style="color: var(--text-secondary); width: 92px; border-bottom: 1px dashed var(--border-default);"
+            placeholder="+ 添加标签"
+            data-note-tag-input
+            @focus="tagPickerOpen = true"
+            @input="tagPickerOpen = true"
+            @keydown.enter.prevent="commitTag"
+            @keydown.esc="cancelTagInput"
+            @blur="onTagInputBlur" />
+          <div v-if="tagPickerOpen && tagSuggestions.length > 0"
+            class="absolute left-0 top-full mt-1 w-48 rounded-lg shadow-lg py-1 z-30 max-h-56 overflow-y-auto"
+            style="background: var(--bg-elevated); border: 1px solid var(--border-default);"
+            data-note-tag-picker>
+            <button v-for="t in tagSuggestions" :key="t.id" type="button"
+              class="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2"
+              style="color: var(--text-primary);"
+              @mousedown.prevent="pickTag(t)"
+              @mouseenter="(e) => e.currentTarget.style.background = 'var(--bg-hover)'"
+              @mouseleave="(e) => e.currentTarget.style.background = 'transparent'">
+              <span class="w-2 h-2 rounded-full flex-shrink-0"
+                :style="{ background: t.color || 'var(--color-accent)' }"></span>
+              <span class="truncate">{{ t.name }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- Wiki 链接编辑 -->
       <div class="px-4 sm:px-6 pb-3 flex flex-col gap-2"
         style="border-bottom: 1px solid var(--border-subtle);">
@@ -586,6 +631,61 @@ const categoryEditorVisible = ref(false);
 const linkInputText = ref('');
 const linkInputRef = ref(null);
 const annotationRefs = ref({});
+
+// ===== 标签 =====
+const tagInput = ref('');
+const tagPickerOpen = ref(false);
+const currentTags = computed(() => store.editingNote?.tags || []);
+const tagSuggestions = computed(() => {
+  const attached = new Set(currentTags.value.map(t => t.id));
+  const q = tagInput.value.trim().toLowerCase();
+  return store.tags
+    .filter(t => !attached.has(t.id))
+    .filter(t => !q || t.name.toLowerCase().includes(q))
+    .slice(0, 8);
+});
+
+async function pickTag(tag) {
+  tagInput.value = '';
+  tagPickerOpen.value = false;
+  try {
+    await store.addTagToNote(tag);
+  } catch (e) {
+    store.showToast(e.message || '添加标签失败', 'error');
+  }
+}
+
+async function commitTag() {
+  const name = tagInput.value.trim().replace(/\s+/g, ' ');
+  if (!name) return;
+  try {
+    const exist = store.tags.find(t => t.name === name);
+    const tag = exist || await store.createTag(name);
+    await store.addTagToNote(tag);
+    tagInput.value = '';
+    tagPickerOpen.value = false;
+  } catch (e) {
+    store.showToast(e.message || '添加标签失败', 'error');
+  }
+}
+
+function cancelTagInput() {
+  tagInput.value = '';
+  tagPickerOpen.value = false;
+}
+
+// 延迟收起: 否则 mousedown 选建议项之前 blur 就把列表藏了
+function onTagInputBlur() {
+  setTimeout(() => { tagPickerOpen.value = false; }, 150);
+}
+
+async function removeTag(tagId) {
+  try {
+    await store.removeTagFromNote(tagId);
+  } catch (e) {
+    store.showToast(e.message || '移除标签失败', 'error');
+  }
+}
 // 间隔重复: 使用 features.dueCardMap (共享状态, 与 NoteList 联动)
 const markingReview = ref(false);
 const isDueNote = computed(() => {

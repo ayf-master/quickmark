@@ -56,8 +56,8 @@
       <button
         @click="store.selectAllNotes()"
         class="w-full text-left px-3 py-2 rounded-lg text-sm flex items-center justify-between transition-all"
-        :class="!store.selectedCategoryId ? 'cat-row-selected' : ''"
-        :style="!store.selectedCategoryId ? activeItemStyle : idleItemStyle">
+        :class="(!store.selectedCategoryId && !store.selectedTagId) ? 'cat-row-selected' : ''"
+        :style="(!store.selectedCategoryId && !store.selectedTagId) ? activeItemStyle : idleItemStyle">
         <span class="flex items-center gap-2.5">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -108,6 +108,41 @@
         @edit="store.editCategory"
         @delete="store.deleteCategory"
         @toggle-expand="store.toggleCategoryExpanded" />
+
+      <!-- 标签 (扁平, 跨分类聚合) -->
+      <!-- 阻止冒泡: 否则把笔记拖到标签区会被父级当成"拖到分类空隙", 误改分类 -->
+      <div class="mt-4" @dragover.stop.prevent @drop.stop.prevent>
+        <div class="flex items-center justify-between px-2 mb-2 mt-3">
+          <h2 class="text-xs font-semibold uppercase tracking-wider"
+            style="color: var(--text-tertiary);">标签</h2>
+          <button class="btn btn-icon-sm btn-ghost"
+            @click="createTagPrompt"
+            aria-label="新建标签"
+            title="新建标签">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+            </svg>
+          </button>
+        </div>
+
+        <p v-if="store.tags.length === 0"
+          class="px-2 pb-2 text-xs leading-relaxed"
+          style="color: var(--text-tertiary);">
+          还没有标签。打开笔记后，在标题下方输入即可创建。
+        </p>
+
+        <button v-for="tag in store.tags" :key="tag.id"
+          @click="store.selectTag(tag.id)"
+          class="w-full text-left px-3 py-1.5 rounded-lg text-sm flex items-center gap-2 transition-all"
+          :class="store.selectedTagId === tag.id ? 'cat-row-selected' : ''"
+          :style="store.selectedTagId === tag.id ? activeItemStyle : idleItemStyle"
+          :data-tag-id="tag.id">
+          <span class="w-2 h-2 rounded-full flex-shrink-0"
+            :style="{ background: tag.color || 'var(--color-accent)' }"></span>
+          <span class="truncate">{{ tag.name }}</span>
+          <span class="ml-auto text-xs flex-shrink-0" style="color: var(--text-tertiary);">{{ tag.note_count }}</span>
+        </button>
+      </div>
     </nav>
 
     <!-- 底部: 知识图谱入口 -->
@@ -220,6 +255,17 @@ const idleItemStyle = {
 
 function selectCategory(node) {
   store.selectCategory(node.id);
+}
+
+async function createTagPrompt() {
+  const name = (window.prompt('新建标签名称') || '').trim();
+  if (!name) return;
+  try {
+    const tag = await store.createTag(name);
+    if (tag && tag.id) store.selectTag(tag.id);
+  } catch (err) {
+    store.showToast(err.message || '创建标签失败', 'error');
+  }
 }
 
 // ===== 笔记拖放到侧栏: 让整个分类列表区域都成为有效放置目标 =====

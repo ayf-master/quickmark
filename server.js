@@ -279,6 +279,10 @@ function invalidateCategoryCache(userId) {
   cache.del('cat_tree:user:' + userId).catch(() => {});
 }
 
+function invalidateTagCache(userId) {
+  cache.del('tag_list:user:' + userId).catch(() => {});
+}
+
 app.get('/api/notes', async (req, res) => {
   try {
     const prisma = prismaModule.getPrisma();
@@ -304,6 +308,7 @@ app.post('/api/notes', async (req, res) => {
     const prisma = prismaModule.getPrisma();
     const note = await dal.createNote(req.user.id, req.body, prisma);
     invalidateNoteCache(req.user.id);
+    if (req.body && req.body.tag_ids !== undefined) invalidateTagCache(req.user.id);
     res.status(201).json(note);
   } catch (err) {
     handleApiError(res, err, '创建笔记');
@@ -315,6 +320,8 @@ app.put('/api/notes/:id', async (req, res) => {
     const prisma = prismaModule.getPrisma();
     const note = await dal.updateNote(req.user.id, req.params.id, req.body, prisma);
     invalidateNoteCache(req.user.id, req.params.id);
+    // 只有标签发生变化时才影响标签计数缓存, 普通正文保存不动它
+    if (req.body && req.body.tag_ids !== undefined) invalidateTagCache(req.user.id);
     res.json(note);
   } catch (err) {
     handleApiError(res, err, '更新笔记');
@@ -326,6 +333,7 @@ app.delete('/api/notes/:id', async (req, res) => {
     const prisma = prismaModule.getPrisma();
     res.json(await dal.deleteNote(req.user.id, req.params.id, prisma));
     invalidateNoteCache(req.user.id, req.params.id);
+    invalidateTagCache(req.user.id);
   } catch (err) {
     handleApiError(res, err, '删除笔记');
   }
@@ -401,6 +409,47 @@ app.patch('/api/categories/reorder', async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     handleApiError(res, err, '分类排序');
+  }
+});
+
+// ==================== 标签 ====================
+app.get('/api/tags', async (req, res) => {
+  try {
+    res.json(await dal.listTags(req.user.id, prismaModule.getPrisma()));
+  } catch (err) {
+    handleApiError(res, err, '获取标签');
+  }
+});
+
+app.post('/api/tags', async (req, res) => {
+  try {
+    const tag = await dal.createTag(req.user.id, req.body, prismaModule.getPrisma());
+    invalidateTagCache(req.user.id);
+    res.status(tag.existed ? 200 : 201).json(tag);
+  } catch (err) {
+    handleApiError(res, err, '创建标签');
+  }
+});
+
+app.put('/api/tags/:id', async (req, res) => {
+  try {
+    const tag = await dal.updateTag(req.user.id, req.params.id, req.body, prismaModule.getPrisma());
+    invalidateTagCache(req.user.id);
+    // 标签名/色变了, 笔记上的标签也要刷新
+    invalidateNoteCache(req.user.id);
+    res.json(tag);
+  } catch (err) {
+    handleApiError(res, err, '更新标签');
+  }
+});
+
+app.delete('/api/tags/:id', async (req, res) => {
+  try {
+    res.json(await dal.deleteTag(req.user.id, req.params.id, prismaModule.getPrisma()));
+    invalidateTagCache(req.user.id);
+    invalidateNoteCache(req.user.id);
+  } catch (err) {
+    handleApiError(res, err, '删除标签');
   }
 });
 

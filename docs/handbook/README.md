@@ -86,6 +86,7 @@ QuickMark 是一个**多用户、支持 Markdown 的云端笔记应用**，定�
 | 认证 | `prisma/auth.js`、`server.js` `/api/auth` | 注册/登录/登出/找回密码；JWT 双 Cookie；bcrypt；限流 |
 | 笔记 CRUD | `server.js` `/api/notes`、`dal.js` | 增删改查、拖拽排序、收藏（不置顶）、软删除 |
 | 分类树 | `CategoryTreeNode.vue`、`server.js` `/api/categories` | 多级分类、循环引用防护、BFS 取后代 |
+| 标签 | `Sidebar.vue`、`NoteEditor.vue`、`/api/tags` | 扁平标签，与分类正交；`note_tags` 多对多；保存时按差异写关联 |
 | 搜索 | `dal.js` `searchNoteIds` | FULLTEXT + ngram 中文分词，LIKE 兜底 |
 | 间隔重复 | `features.js`、`/api/review` | SM-2 算法、到期卡片、复习统计 |
 | 计划甘特 | `NoteEditor.vue` 内 `confirmPlan` | 计划存 `planData` JSON，不污染正文 |

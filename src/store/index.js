@@ -42,6 +42,8 @@ export const store = reactive({
   notes: [],
   notesLoading: false,
   categories: [],
+  tags: [],            // 标签 (扁平, 与分类树正交)
+  selectedTagId: null, // 当前按标签筛选; null = 未筛选
   searchQuery: '',     // 笔记搜索 (NoteList 顶部那个)
   categorySearchQuery: '', // 分类搜索 (Sidebar 顶部那个, 模糊过滤分类树)
   selectedCategoryId: null,
@@ -272,6 +274,10 @@ export const store = reactive({
   listTitle: computed(() => {
     if (store.searchQuery) return '搜索结果';
     if (store.showPinnedOnly) return '收藏';
+    if (store.selectedTagId) {
+      const tag = store.tags.find(t => t.id === store.selectedTagId);
+      return tag ? '#' + tag.name : '标签笔记';
+    }
     if (store.selectedCategoryId) return store.selectedCategoryName || '分类笔记';
     return '全部笔记';
   }),
@@ -408,6 +414,7 @@ export const store = reactive({
       const params = {};
       if (store.searchQuery) params.search = store.searchQuery;
       if (store.selectedCategoryId) params.category_id = store.selectedCategoryId;
+      if (store.selectedTagId) params.tag_id = store.selectedTagId;
       const result = await API.getNotes(params);
       store.notes = result || [];
     } catch (err) {
@@ -437,13 +444,23 @@ export const store = reactive({
     }
   },
 
-  async loadAll() {
-    await Promise.all([store.loadNotes(), store.loadCategories()]);
+  async loadTags() {
+    try {
+      store.tags = (await API.getTags()) || [];
+    } catch (err) {
+      console.error('loadTags error:', err);
+      store.tags = [];
+    }
   },
 
-  // ===== Navigation =====
+  async loadAll() {
+    await Promise.all([store.loadNotes(), store.loadCategories(), store.loadTags()]);
+  },
+
+  // ===== 导航 =====
   selectAllNotes() {
     store.selectedCategoryId = null;
+    store.selectedTagId = null;
     store.searchQuery = '';
     store.mobileDrawerOpen = false;
     store.mobileCategoryPageOpen = false;
@@ -452,10 +469,65 @@ export const store = reactive({
 
   selectCategory(id) {
     store.selectedCategoryId = id;
+    store.selectedTagId = null;
     store.searchQuery = '';
     store.mobileDrawerOpen = false;
     store.mobileCategoryPageOpen = false;
     store.loadNotes();
+  },
+
+  /** 按标签筛选: 与分类互斥 (点标签就退出分类视图) */
+  selectTag(id) {
+    store.selectedTagId = id;
+    store.selectedCategoryId = null;
+    store.searchQuery = '';
+    store.showPinnedOnly = false;
+    store.mobileDrawerOpen = false;
+    store.mobileCategoryPageOpen = false;
+    store.loadNotes();
+  },
+
+  // ===== 标签 (编辑器内增删) =====
+  async createTag(name) {
+    const tag = await API.createTag({ name });
+    await store.loadTags();
+    return tag;
+  },
+
+  async updateTag(id, data) {
+    await API.updateTag(id, data);
+    await store.loadTags();
+  },
+
+  async deleteTag(id) {
+    await API.deleteTag(id);
+    if (store.selectedTagId === id) {
+      store.selectedTagId = null;
+      await store.loadNotes();
+    }
+    await store.loadTags();
+  },
+
+  /** 给当前笔记增/删标签, 复用 PUT /api/notes/:id 的 tag_ids (后端按差异写) */
+  async setNoteTags(tagIds) {
+    const note = store.editingNote;
+    if (!note || !note.id) return;
+    const updated = await API.updateNote(note.id, { tag_ids: tagIds });
+    note.tags = updated.tags || [];
+    const inList = store.notes.find(n => n.id === note.id);
+    if (inList) inList.tags = note.tags;
+    await store.loadTags();
+  },
+
+  async addTagToNote(tag) {
+    const current = (store.editingNote?.tags || []).map(t => t.id);
+    if (current.includes(tag.id)) return;
+    await store.setNoteTags([...current, tag.id]);
+  },
+
+  async removeTagFromNote(tagId) {
+    const current = (store.editingNote?.tags || []).map(t => t.id);
+    await store.setNoteTags(current.filter(id => id !== tagId));
   },
 
   // ===== 三栏宽度调节 =====

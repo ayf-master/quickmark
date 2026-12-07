@@ -13,11 +13,16 @@ export const TEST_USER = {
 };
 
 export const NOTE_FIXTURES = [
-  { id: 1, title: '第一篇笔记', content: '<p>内容一</p>', is_pinned: false, position: 0, updated_at: '2026-10-20T10:00:00', category_names: ['前端'] },
-  { id: 2, title: '第二篇笔记', content: '<p>内容二</p>', is_pinned: false, position: 1, updated_at: '2026-10-20T11:00:00', category_names: [] },
-  { id: 3, title: '第三篇笔记', content: '<p>内容三</p>', is_pinned: false, position: 2, updated_at: '2026-10-20T12:00:00', category_names: [] },
-  { id: 4, title: '第四篇笔记', content: '<p>内容四</p>', is_pinned: false, position: 3, updated_at: '2026-10-20T13:00:00', category_names: [] },
-  { id: 5, title: '第五篇笔记', content: '<p>内容五</p>', is_pinned: false, position: 4, updated_at: '2026-10-20T14:00:00', category_names: [] }
+  { id: 1, title: '第一篇笔记', content: '<p>内容一</p>', is_pinned: false, position: 0, updated_at: '2026-10-20T10:00:00', category_names: ['前端'], tags: [{ id: 1, name: '前端', color: '#6366f1' }] },
+  { id: 2, title: '第二篇笔记', content: '<p>内容二</p>', is_pinned: false, position: 1, updated_at: '2026-10-20T11:00:00', category_names: [], tags: [] },
+  { id: 3, title: '第三篇笔记', content: '<p>内容三</p>', is_pinned: false, position: 2, updated_at: '2026-10-20T12:00:00', category_names: [], tags: [] },
+  { id: 4, title: '第四篇笔记', content: '<p>内容四</p>', is_pinned: false, position: 3, updated_at: '2026-10-20T13:00:00', category_names: [], tags: [] },
+  { id: 5, title: '第五篇笔记', content: '<p>内容五</p>', is_pinned: false, position: 4, updated_at: '2026-10-20T14:00:00', category_names: [], tags: [] }
+];
+
+export const TAG_FIXTURES = [
+  { id: 1, name: '前端', color: '#6366f1', note_count: 3 },
+  { id: 2, name: '读书', color: '#10b981', note_count: 1 }
 ];
 
 export const CATEGORY_FIXTURES = [
@@ -40,7 +45,13 @@ export async function mockLogin(page, { ok = true } = {}) {
 // mock 主界面所需的全部接口; me 传 TEST_USER = 直接以登录态进入, 传 null = 显示登录页
 // 返回 captured: { reorder: [PATCH /api/notes/reorder 载荷], updates: [PUT /api/notes/:id 载荷] }
 export async function mockAppApis(page, { me = null, emailVerified = false } = {}) {
-  const captured = { reorder: [], updates: [], emailVerify: { sent: 0, codes: [] } };
+  const captured = {
+    reorder: [],
+    updates: [],
+    tagFilters: [],
+    tagCreated: [],
+    emailVerify: { sent: 0, codes: [] }
+  };
 
   await page.route('**/api/auth/me', route => (me
     ? route.fulfill({ json: { user: { ...me, emailVerified } } })
@@ -61,6 +72,22 @@ export async function mockAppApis(page, { me = null, emailVerified = false } = {
   await page.route('**/api/settings', route => route.fulfill({ json: { features: {} } }));
   await page.route('**/api/categories', route => route.fulfill({ json: CATEGORY_FIXTURES }));
 
+  // 标签: GET 返回 fixture, POST 记录名称并回传新标签
+  await page.route('**/api/tags', route => {
+    const method = route.request().method();
+    if (method === 'GET') return route.fulfill({ json: TAG_FIXTURES });
+    if (method === 'POST') {
+      const body = route.request().postDataJSON() || {};
+      captured.tagCreated.push(body);
+      return route.fulfill({
+        status: 201,
+        json: { id: 99, name: body.name, color: body.color || '#6366f1', note_count: 0 }
+      });
+    }
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.route('**/api/tags/**', route => route.fulfill({ json: { ok: true } }));
+
   // 一条路由覆盖 /api/notes* 全家桶, 按 pathname+method 分派, 避免多条路由优先级歧义
   await page.route('**/api/notes**', async route => {
     const url = new URL(route.request().url());
@@ -76,6 +103,7 @@ export async function mockAppApis(page, { me = null, emailVerified = false } = {
       return route.fulfill({ json: { ok: true } });
     }
     if (path === '/api/notes' && method === 'GET') {
+      captured.tagFilters.push(url.searchParams.get('tag_id'));
       return route.fulfill({ json: NOTE_FIXTURES });
     }
     return route.fulfill({ json: { ok: true } });

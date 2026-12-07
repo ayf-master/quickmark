@@ -29,7 +29,7 @@ export default defineConfig({
     {
       name: 'desktop',
       use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } },
-      testMatch: /(login|editor|drag-desktop|preference-email)\.spec\.js/
+      testMatch: /(login|editor|drag-desktop|preference-email|tags)\.spec\.js/
     },
     {
       name: 'mobile',

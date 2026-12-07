@@ -268,8 +268,39 @@ const API = {
     }
     return resp.json();
   },
-  async reorderNotes(ids) {
-    const resp = await authedFetch('/api/notes/reorder', {
+  // ===== 标签 =====
+  async getTags() {
+    const resp = await authedFetch('/api/tags');
+    if (!resp.ok) throw new Error('获取标签失败');
+    return resp.json();
+  },
+  async createTag(data) {
+    const resp = await authedFetch('/api/tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '创建标签失败');
+    return json;
+  },
+  async updateTag(id, data) {
+    const resp = await authedFetch('/api/tags/' + id, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '更新标签失败');
+    return json;
+  },
+  async deleteTag(id) {
+    const resp = await authedFetch('/api/tags/' + id, { method: 'DELETE' });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '删除标签失败');
+    return json;
+  },
+  async reorderNotes(ids) {    const resp = await authedFetch('/api/notes/reorder', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids })
