@@ -3,7 +3,14 @@
 // 断言重点是"前端行为 + 发给后端的请求载荷"(排序/保存的回归就体现在载荷里)
 import { expect } from '@playwright/test';
 
-export const TEST_USER = { id: 7, username: 'e2e', displayName: 'e2e', role: 'user' };
+export const TEST_USER = {
+  id: 7,
+  username: 'e2e',
+  displayName: 'e2e',
+  role: 'user',
+  email: 'e2e@example.com',
+  emailVerified: false
+};
 
 export const NOTE_FIXTURES = [
   { id: 1, title: '第一篇笔记', content: '<p>内容一</p>', is_pinned: false, position: 0, updated_at: '2026-10-20T10:00:00', category_names: ['前端'] },
@@ -32,14 +39,24 @@ export async function mockLogin(page, { ok = true } = {}) {
 
 // mock 主界面所需的全部接口; me 传 TEST_USER = 直接以登录态进入, 传 null = 显示登录页
 // 返回 captured: { reorder: [PATCH /api/notes/reorder 载荷], updates: [PUT /api/notes/:id 载荷] }
-export async function mockAppApis(page, { me = null } = {}) {
-  const captured = { reorder: [], updates: [] };
+export async function mockAppApis(page, { me = null, emailVerified = false } = {}) {
+  const captured = { reorder: [], updates: [], emailVerify: { sent: 0, codes: [] } };
 
   await page.route('**/api/auth/me', route => (me
-    ? route.fulfill({ json: { user: me } })
+    ? route.fulfill({ json: { user: { ...me, emailVerified } } })
     : route.fulfill({ status: 401, json: { error: '未登录' } })));
 
   await page.route('**/api/auth/refresh', route => route.fulfill({ status: 401, json: { error: '未登录' } }));
+
+  await page.route('**/api/auth/send-verification', route => {
+    captured.emailVerify.sent += 1;
+    return route.fulfill({ json: { ok: true, message: '验证码已发送' } });
+  });
+
+  await page.route('**/api/auth/verify-email', route => {
+    captured.emailVerify.codes.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true, emailVerified: true } });
+  });
 
   await page.route('**/api/settings', route => route.fulfill({ json: { features: {} } }));
   await page.route('**/api/categories', route => route.fulfill({ json: CATEGORY_FIXTURES }));

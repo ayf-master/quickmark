@@ -36,7 +36,8 @@
 - 数据：`scripts/backup-db.sh` / `restore-db.sh`（每日定时 + 14 天保留 + gzip 校验）；启动脚本去掉 `--accept-data-loss`；早期迁移改为幂等；`db/init.js` 改走 `prisma db push`；CI 加 `prisma validate`。
 - 单轨：删除 `USE_PRISMA` 开关与全部 pool 业务分支，所有 API 统一走 Prisma DAL；集成测试脚本改为 `npm run test:integration`。
 - 2026-12-06 安全收尾：启用 helmet CSP（主题内联脚本用 SHA-256 哈希放行）；`TRUST_PROXY` 环境变量化；500 错误统一脱敏；上传记录归属用户并加配额与过期清理；新增邮箱验证端点（默认不阻断登录，`REQUIRE_EMAIL_VERIFICATION=1` 才强制）。
-- 部署前需确认生产 `.env` 增加 `NODE_ENV=production`，并配置备份定时任务（见 `DEPLOY_GUIDE.md` 附录 B）。
+- 2026-12-06 邮箱验证 UI：偏好面板展示邮箱与「已验证/未验证」徽章，支持发送 6 位验证码并提交验证；未配 SMTP 且未开 `ALLOW_DEV_CODE` 时后端返回 503 而不是假装发送成功。
+- 部署注意：站点当前是**裸 HTTP :3000**，**不要**设 `NODE_ENV=production`（Secure Cookie 会让登录失效）与 `TRUST_PROXY`（无反代时可伪造 XFF）；上 HTTPS + 反代后再打开这两项。
 
 ---
 

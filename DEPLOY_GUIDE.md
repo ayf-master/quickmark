@@ -142,7 +142,7 @@ npm --version
 cd /home/ubuntu/quickmark
 cat > .env << 'EOF'
 PORT=3000
-NODE_ENV=production
+NODE_ENV=production   # 裸 http :3000 部署时删掉本行，否则 Secure Cookie 导致无法登录
 DB_HOST=localhost
 DB_PORT=3306
 DB_USER=root
@@ -444,11 +444,11 @@ curl http://127.0.0.1:3000/api/health
 ### B.3 生产环境变量
 
 ```bash
-NODE_ENV=production       # cookie 带 Secure；禁止验证码回显
+NODE_ENV=production       # ⚠️ 只有上了 HTTPS 才能设：Secure Cookie 在裸 http :3000 下会让登录失效
 ALLOW_DEV_CODE=0          # 生产必须为 0（默认）
 ALLOW_REGISTER=1          # 按需要开放注册
 REQUIRE_EMAIL_VERIFICATION=0  # 需要强制邮箱验证时再改为 1
-TRUST_PROXY=1             # 挂在 nginx 后面时设置，直连留空
+TRUST_PROXY=1             # ⚠️ 挂在 nginx 后面时才设，直连留空（否则 XFF 可伪造）
 
 # 错误追踪（可选，留空则前后端都不上报）
 APP_VERSION=1.0.0          # 前后端 Sentry release 同源，Vite 构建时注入

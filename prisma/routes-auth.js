@@ -34,15 +34,20 @@ async function issueEmailVerification(userId, email, username, prisma) {
   const hash = crypto.createHash('sha256').update(code).digest('hex');
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
   await require('./dal').setEmailVerificationCode(userId, hash, expiresAt, prisma);
+
+  // delivered = 真的投递到用户邮箱 (未配 SMTP 时走 Ethereal, 用户收不到, 不算投递)
+  let delivered = false;
   try {
-    await getEmail().sendVerificationEmail({ to: email, code, username });
+    const emailMod = getEmail();
+    await emailMod.sendVerificationEmail({ to: email, code, username });
+    delivered = emailMod.isRealSmtp();
   } catch (mailErr) {
     logger.warn('[邮箱验证] 邮件发送失败:', mailErr.message);
     if (process.env.ALLOW_DEV_CODE === '1' && process.env.NODE_ENV !== 'production') {
       logger.info('[邮箱验证] 开发验证码: ' + code);
     }
   }
-  return code;
+  return { code, delivered };
 }
 const { Prisma } = require('@prisma/client');
 const rateLimit = require('express-rate-limit');
@@ -142,6 +147,7 @@ router.post('/login', auth.loginLimiter, async (req, res) => {
       username: user.username,
       displayName: user.displayName,
       role: user.role,
+      email: user.email || null,
       emailVerified: !!user.emailVerifiedAt
     });
     await dal.setRefreshJti(user.id, tokens.refreshJti, prisma);
@@ -151,6 +157,7 @@ router.post('/login', auth.loginLimiter, async (req, res) => {
         id: user.id,
         username: user.username,
         displayName: user.displayName,
+        email: user.email || null,
         role: user.role,
         emailVerified: !!user.emailVerifiedAt
       }
@@ -201,6 +208,7 @@ router.post('/refresh', async (req, res) => {
       username: user.username,
       displayName: user.displayName,
       role: user.role,
+      email: user.email || null,
       emailVerified: !!user.emailVerifiedAt
     });
     await dal.setRefreshJti(user.id, tokens.refreshJti, prisma);
@@ -242,6 +250,7 @@ router.get('/me', (req, res) => {
       id: req.user.id,
       username: req.user.username,
       displayName: req.user.displayName,
+      email: req.user.email || null,
       role: req.user.role,
       emailVerified: req.user.emailVerified === true
     }
@@ -255,8 +264,22 @@ router.post('/send-verification', auth.requireAuth, verificationLimiter, async (
     const user = await require('./dal').findUserById(req.user.id, prisma);
     if (!user) return res.status(401).json({ error: '用户不存在' });
     if (user.emailVerifiedAt) return res.status(400).json({ error: '邮箱已验证' });
-    await issueEmailVerification(user.id, user.email, user.username, prisma);
-    res.json({ ok: true, message: '验证码已发送' });
+    const { code, delivered } = await issueEmailVerification(user.id, user.email, user.username, prisma);
+
+    // 开发兜底: 未配 SMTP 且显式开了 ALLOW_DEV_CODE=1 时回显验证码, 便于本地跑通
+    const devCodeOn = !delivered && process.env.ALLOW_DEV_CODE === '1'
+      && process.env.NODE_ENV !== 'production' && !process.env.SMTP_HOST;
+
+    // 既没真投递、也不允许回显 → 说真话, 别让用户等着永远收不到的邮件
+    if (!delivered && !devCodeOn) {
+      return res.status(503).json({ error: '邮件服务未配置, 暂时无法发送验证码' });
+    }
+
+    res.json({
+      ok: true,
+      message: devCodeOn ? '开发模式: 验证码已自动填入' : '验证码已发送',
+      ...(devCodeOn ? { devCode: code } : {})
+    });
   } catch (err) {
     logger.error('[邮箱验证] 发送失败:', err.message);
     res.status(err.statusCode || 500).json({ error: publicError(err, '发送失败, 请稍后重试') });
@@ -289,6 +312,7 @@ router.post('/verify-email', auth.requireAuth, verifyAttemptLimiter, async (req,
       username: user.username,
       displayName: user.displayName,
       role: user.role,
+      email: user.email || null,
       emailVerified: true
     });
     await dal.setRefreshJti(user.id, tokens.refreshJti, prisma);
@@ -352,6 +376,7 @@ router.post('/register', registerLimiter, async (req, res) => {
       username: user.username,
       displayName: user.displayName,
       role: user.role,
+      email: user.email || null,
       emailVerified: !!user.emailVerifiedAt
     });
     await dal.setRefreshJti(user.id, tokens.refreshJti, prisma);
@@ -361,6 +386,7 @@ router.post('/register', registerLimiter, async (req, res) => {
         id: user.id,
         username: user.username,
         displayName: user.displayName,
+        email: user.email || null,
         role: user.role,
         emailVerified: !!user.emailVerifiedAt
       }

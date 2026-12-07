@@ -120,6 +120,24 @@ const API = {
     return data.user || null;
   },
 
+  async sendEmailVerification() {
+    const resp = await authedFetch('/api/auth/send-verification', { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || '发送失败');
+    return data;
+  },
+
+  async verifyEmail(code) {
+    const resp = await authedFetch('/api/auth/verify-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || '验证失败');
+    return data;
+  },
+
   // ===== 找回密码 (Auth, 无需登录) =====
   async forgotPassword(email) {
     const resp = await fetch('/api/auth/forgot-password', {
