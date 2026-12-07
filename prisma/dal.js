@@ -11,6 +11,7 @@
  *   - 401/403 抛带 statusCode 的 Error, server.js 统一处理
  */
 const { Prisma } = require('@prisma/client');
+const crypto = require('crypto');
 const cache = require('../src/utils/cache');
 const logger = require('../src/utils/logger');
 const { parseSearchQuery } = require('./search-query');
@@ -777,6 +778,86 @@ async function restoreRevision(userId, noteId, revId, prisma) {
   return formatNote(note);
 }
 
+// ==================== 公开分享 (NoteShare) ====================
+
+const SHARE_TOKEN_BYTES = 18; // base64url → 24 字符, 不可枚举
+
+function shareIsActive(share) {
+  if (!share) return false;
+  if (share.revokedAt) return false;
+  if (share.expiresAt && share.expiresAt.getTime() <= Date.now()) return false;
+  return true;
+}
+
+function formatShare(share) {
+  return {
+    token: share.token,
+    expires_at: share.expiresAt,
+    created_at: share.createdAt
+  };
+}
+
+/** GET /api/notes/:id/share — 当前有效的分享链接 (没有则 null) */
+async function getShare(userId, noteId, prisma) {
+  const note = await assertOwnedNote(userId, noteId, prisma);
+  const share = await prisma.noteShare.findFirst({
+    where: { noteId: note.id, userId, revokedAt: null },
+    orderBy: { createdAt: 'desc' }
+  });
+  return shareIsActive(share) ? formatShare(share) : null;
+}
+
+/** POST /api/notes/:id/share — 创建分享链接
+ *  已有有效链接时直接复用, 避免同一篇笔记堆一堆 token */
+async function createShare(userId, noteId, { expiresInDays = null } = {}, prisma) {
+  const note = await assertOwnedNote(userId, noteId, prisma);
+
+  const existing = await prisma.noteShare.findFirst({
+    where: { noteId: note.id, userId, revokedAt: null },
+    orderBy: { createdAt: 'desc' }
+  });
+  if (shareIsActive(existing)) return formatShare(existing);
+
+  const days = Number(expiresInDays);
+  const expiresAt = Number.isFinite(days) && days > 0
+    ? new Date(Date.now() + days * 24 * 60 * 60 * 1000)
+    : null;
+
+  const share = await prisma.noteShare.create({
+    data: {
+      token: crypto.randomBytes(SHARE_TOKEN_BYTES).toString('base64url'),
+      noteId: note.id,
+      userId,
+      expiresAt
+    }
+  });
+  return formatShare(share);
+}
+
+/** DELETE /api/notes/:id/share — 撤销该笔记所有未撤销的分享链接 */
+async function revokeShare(userId, noteId, prisma) {
+  const note = await assertOwnedNote(userId, noteId, prisma);
+  const result = await prisma.noteShare.updateMany({
+    where: { noteId: note.id, userId, revokedAt: null },
+    data: { revokedAt: new Date() }
+  });
+  return { revoked: result.count };
+}
+
+/** 公开读取: GET /api/share/:token — 只吐标题/正文/更新时间 */
+async function getSharedNote(token, prisma) {
+  const share = await prisma.noteShare.findUnique({
+    where: { token: String(token || '') },
+    include: { note: true }
+  });
+  if (!shareIsActive(share) || !share.note) return null;
+  return {
+    title: share.note.title,
+    content: share.note.content || '',
+    updated_at: share.note.updatedAt
+  };
+}
+
 // ==================== 标签 (Tag) ====================
 
 const MAX_TAGS_PER_USER = 200;
@@ -971,6 +1052,11 @@ module.exports = {
   listRevisions,
   getRevision,
   restoreRevision,
+  // 公开分享
+  getShare,
+  createShare,
+  revokeShare,
+  getSharedNote,
   // 分类
   listCategories,
   createCategory,

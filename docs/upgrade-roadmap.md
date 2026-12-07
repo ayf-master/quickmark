@@ -41,6 +41,7 @@
 - 2026-12-07 搜索语法（阶段 8 第 2 步）：新增 `prisma/search-query.js` 解析 `tag:` / `cat:` / `title:` / `is:pinned`（引号可含空格），接入 `listNotes`；`tag:`/`cat:` 与显式 `tag_id`/`category_id` 取并集，分类仍含子分类；`title:` 只匹配标题。前端在含语法时跳过本地二次过滤（否则会被整串 `includes` 清空），标题命中用 `splitHighlight` 切片渲染 `<mark>`，不走 `v-html`。
 - 2026-12-07 版本历史（阶段 8 第 3 步）：新增 `note_revisions` 表与 `/api/notes/:id/revisions`（列表/单版/回滚）。快照策略：只在标题或正文真正变化时留档，5 分钟内且长度差 <200 字合并为一版，每篇最多 50 版、90 天过期；回滚前强制存当前状态（`source=restore`），避免"点错没退路"。编辑器标题右侧「历史」入口打开侧滑面板，预览与一键恢复。
 - 2026-12-07 悬空链接（阶段 8 第 4 步）：`BacklinkPanel` 里"未创建"的出链点一下即可建同名笔记并打开；已存在同名笔记则直接跳转；新笔记继承当前笔记的第一个分类。`store.createNote` 增加 `silent` 选项，避免两个 toast 叠加。
+- 2026-12-07 公开只读分享（阶段 9 A 线）：新增 `note_shares` 表与 `/api/share/:token`（免登录）、`/api/notes/:id/share`（GET/POST/DELETE，需登录）。token 用 `crypto.randomBytes(18).toString('base64url')`（24 字符，不可枚举），支持永久/7 天/30 天有效期，撤销写 `revoked_at` 而非物理删；同一篇笔记复用已有有效链接。公开响应带 `Cache-Control: no-store` + `X-Robots-Tag: noindex, nofollow`，只吐标题/正文/更新时间，不带分类、标签、计划数据。前端 `/s/<token>` 由 `main.js` 分流直接挂载 `ShareView`（不走登录流程），Markdown 复用 `renderPreview` 的 DOMPurify 净化；编辑器标题右侧新增「分享」入口。E2E 增 4 例。
 - 部署注意：站点当前是**裸 HTTP :3000**，**不要**设 `NODE_ENV=production`（Secure Cookie 会让登录失效）与 `TRUST_PROXY`（无反代时可伪造 XFF）；上 HTTPS + 反代后再打开这两项。
 
 ---

@@ -128,6 +128,7 @@ app.use('/api', apiLimiter);
 
 app.use('/api', (req, res, next) => {
   if (req.path.startsWith('/auth/')) return next();
+  if (req.path.startsWith('/share/')) return next(); // 公开只读分享, 无需登录
   if (req.path === '/health') return next();
   authMw.requireAuth(req, res, (err) => {
     if (err) return;
@@ -300,6 +301,46 @@ app.get('/api/notes/:id', async (req, res) => {
     res.json(note);
   } catch (err) {
     handleApiError(res, err, '获取笔记');
+  }
+});
+
+// ==================== 公开分享（只读，无需登录） ====================
+app.get('/api/share/:token', async (req, res) => {
+  try {
+    const data = await dal.getSharedNote(req.params.token, prismaModule.getPrisma());
+    if (!data) return res.status(404).json({ error: '分享不存在或已失效' });
+    // 公开页不缓存到中间层, 撤销要立即生效; 也不要被搜索引擎索引
+    res.set('Cache-Control', 'no-store');
+    res.set('X-Robots-Tag', 'noindex, nofollow');
+    res.json(data);
+  } catch (err) {
+    handleApiError(res, err, '读取分享');
+  }
+});
+
+// ==================== 笔记的分享管理（需登录） ====================
+app.get('/api/notes/:id/share', async (req, res) => {
+  try {
+    res.json({ share: await dal.getShare(req.user.id, req.params.id, prismaModule.getPrisma()) });
+  } catch (err) {
+    handleApiError(res, err, '获取分享链接');
+  }
+});
+
+app.post('/api/notes/:id/share', async (req, res) => {
+  try {
+    const share = await dal.createShare(req.user.id, req.params.id, req.body, prismaModule.getPrisma());
+    res.json({ share });
+  } catch (err) {
+    handleApiError(res, err, '创建分享链接');
+  }
+});
+
+app.delete('/api/notes/:id/share', async (req, res) => {
+  try {
+    res.json(await dal.revokeShare(req.user.id, req.params.id, prismaModule.getPrisma()));
+  } catch (err) {
+    handleApiError(res, err, '撤销分享链接');
   }
 });
 

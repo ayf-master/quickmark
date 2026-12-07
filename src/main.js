@@ -11,8 +11,16 @@ import { store } from '@/store';
 import { installTestHook } from '@/composables/useTestHook';
 import { initFrontendSentry } from '@/utils/frontend-sentry';
 import App from '@/App.vue';
+import ShareView from '@/components/ShareView.vue';
 
-const app = createApp(App);
+// /s/<token> 是公开只读分享页: 不挂主应用, 避免走登录流程
+const shareMatch = window.location.pathname.match(/^\/s\/([A-Za-z0-9_-]+)\/?$/);
+const shareToken = shareMatch ? shareMatch[1] : '';
+const isSharePage = Boolean(shareToken);
+
+const app = isSharePage
+  ? createApp(ShareView, { token: shareToken })
+  : createApp(App);
 initFrontendSentry(app);
 app.mount('#app-root');
 
@@ -38,6 +46,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function globalKeydown(e) {
+  // 公开分享页没有应用外壳, 不响应全局快捷键
+  if (isSharePage) return;
   // 登录页时不响应全局快捷键
   if (window.location.hash.includes('test') === false && !document.querySelector('header')) return;
 

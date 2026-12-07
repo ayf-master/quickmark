@@ -211,6 +211,19 @@
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8v4l3 2"/>
           </svg>
         </button>
+        <button type="button"
+          class="btn btn-ghost btn-icon-sm mt-1 flex-shrink-0"
+          title="分享只读链接"
+          aria-label="分享只读链接"
+          data-note-share
+          @click="openShare">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+              d="M10 13a5 5 0 007.07 0l2.83-2.83a5 5 0 00-7.07-7.07l-1.41 1.41"/>
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+              d="M14 11a5 5 0 00-7.07 0L4.1 13.83a5 5 0 007.07 7.07l1.41-1.41"/>
+          </svg>
+        </button>
       </div>
 
       <!-- 标签 (扁平, 与分类正交) -->
@@ -663,6 +676,69 @@
         </aside>
       </div>
     </Teleport>
+
+    <!-- 分享只读链接 -->
+    <Teleport to="body">
+      <div v-if="shareOpen" class="fixed inset-0 z-[80] flex items-center justify-center px-4"
+        style="background: rgba(0,0,0,0.35);"
+        @click.self="closeShare"
+        data-share-dialog>
+        <div class="w-full rounded-xl shadow-xl overflow-hidden"
+          style="max-width: 440px; background: var(--bg-elevated); border: 1px solid var(--border-default);">
+          <header class="flex items-start justify-between px-4 py-3"
+            style="border-bottom: 1px solid var(--border-default);">
+            <div>
+              <h3 class="text-sm font-semibold" style="color: var(--text-primary);">分享只读链接</h3>
+              <p class="text-xs mt-0.5" style="color: var(--text-tertiary);">拿到链接的人不用登录就能看这篇笔记</p>
+            </div>
+            <button class="btn btn-icon-sm btn-ghost" @click="closeShare" aria-label="关闭分享">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+              </svg>
+            </button>
+          </header>
+
+          <div class="px-4 py-4">
+            <p v-if="shareLoading" class="text-xs py-4" style="color: var(--text-tertiary);">加载中...</p>
+
+            <template v-else-if="shareInfo">
+              <label class="text-xs font-medium" style="color: var(--text-secondary);">链接</label>
+              <div class="flex items-center gap-2 mt-1">
+                <input :value="shareLink" readonly
+                  class="flex-1 min-w-0 text-xs px-2.5 py-2 rounded-lg outline-none"
+                  style="background: var(--bg-input); color: var(--text-secondary); border: 1px solid var(--border-default);"
+                  data-share-link
+                  @focus="$event.target.select()" />
+                <button class="btn btn-primary text-sm flex-shrink-0" data-share-copy @click="copyShareLink">复制</button>
+              </div>
+              <p class="text-xs mt-2" style="color: var(--text-tertiary);" data-share-expiry-text>{{ shareExpiryText }}</p>
+              <button class="text-xs mt-3 hover:opacity-70" data-share-revoke
+                style="color: var(--color-danger);"
+                @click="revokeShareLink">撤销这个链接</button>
+            </template>
+
+            <template v-else>
+              <label class="text-xs font-medium" style="color: var(--text-secondary);">有效期</label>
+              <select v-model="shareExpiry" data-share-expiry
+                class="w-full mt-1 text-sm px-2.5 py-2 rounded-lg outline-none"
+                style="background: var(--bg-input); color: var(--text-primary); border: 1px solid var(--border-default);">
+                <option value="0">永久有效</option>
+                <option value="7">7 天</option>
+                <option value="30">30 天</option>
+              </select>
+              <button class="btn btn-primary text-sm w-full mt-3" data-share-create
+                :disabled="shareCreating" @click="createShareLink">
+                {{ shareCreating ? '生成中...' : '生成分享链接' }}
+              </button>
+            </template>
+
+            <p class="text-xs mt-4 leading-relaxed" style="color: var(--text-tertiary);">
+              只包含标题和正文，不含分类、标签与计划数据。撤销后链接立即失效。
+            </p>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -819,6 +895,93 @@ async function restoreSelected() {
     restoring.value = false;
   }
 }
+// ===== 分享只读链接 =====
+const shareOpen = ref(false);
+const shareLoading = ref(false);
+const shareCreating = ref(false);
+const shareInfo = ref(null);
+const shareExpiry = ref('0');
+
+const shareLink = computed(() => {
+  if (!shareInfo.value) return '';
+  return window.location.origin + '/s/' + shareInfo.value.token;
+});
+
+const shareExpiryText = computed(() => {
+  const at = shareInfo.value?.expires_at;
+  if (!at) return '永久有效，随时可以撤销';
+  return '有效期至 ' + store.formatTime(at);
+});
+
+async function openShare() {
+  const noteId = store.editingNote?.id;
+  if (!noteId) return;
+  shareOpen.value = true;
+  shareLoading.value = true;
+  shareInfo.value = null;
+  try {
+    shareInfo.value = await API.getShare(noteId);
+  } catch (e) {
+    store.showToast(e.message || '获取分享链接失败', 'error');
+  } finally {
+    shareLoading.value = false;
+  }
+}
+
+function closeShare() {
+  shareOpen.value = false;
+}
+
+async function createShareLink() {
+  const noteId = store.editingNote?.id;
+  if (!noteId || shareCreating.value) return;
+  shareCreating.value = true;
+  try {
+    const days = Number(shareExpiry.value);
+    shareInfo.value = await API.createShare(noteId, days > 0 ? days : null);
+  } catch (e) {
+    store.showToast(e.message || '生成分享链接失败', 'error');
+  } finally {
+    shareCreating.value = false;
+  }
+}
+
+async function copyShareLink() {
+  const text = shareLink.value;
+  if (!text) return;
+  try {
+    // 非 HTTPS 环境 (当前生产是裸 HTTP) navigator.clipboard 不可用, 回退到 execCommand
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const el = document.createElement('textarea');
+      el.value = text;
+      el.style.position = 'fixed';
+      el.style.opacity = '0';
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      document.body.removeChild(el);
+    }
+    store.showToast('链接已复制');
+  } catch (e) {
+    store.showToast('复制失败，请手动选中复制', 'error');
+  }
+}
+
+async function revokeShareLink() {
+  const noteId = store.editingNote?.id;
+  if (!noteId) return;
+  if (!window.confirm('撤销后这个链接立即失效，确定撤销？')) return;
+  try {
+    await API.revokeShare(noteId);
+    shareInfo.value = null;
+    store.showToast('链接已撤销');
+  } catch (e) {
+    store.showToast(e.message || '撤销失败', 'error');
+  }
+}
+
 // 间隔重复: 使用 features.dueCardMap (共享状态, 与 NoteList 联动)
 const markingReview = ref(false);
 const isDueNote = computed(() => {
@@ -1309,6 +1472,8 @@ function mergeOrderedList() {
 
 // 切换笔记时清空历史栈 + 同步初始内容
 watch(() => store.editingNote?.id, () => {
+  shareOpen.value = false;
+  shareInfo.value = null;
   historyUndo = [];
   historyRedo = [];
   historyReady = false;

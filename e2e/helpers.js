@@ -49,7 +49,7 @@ export async function mockLogin(page, { ok = true } = {}) {
 
 // mock 主界面所需的全部接口; me 传 TEST_USER = 直接以登录态进入, 传 null = 显示登录页
 // 返回 captured: { reorder: [PATCH /api/notes/reorder 载荷], updates: [PUT /api/notes/:id 载荷] }
-export async function mockAppApis(page, { me = null, emailVerified = false } = {}) {
+export async function mockAppApis(page, { me = null, emailVerified = false, share: initialShare = null } = {}) {
   const captured = {
     reorder: [],
     updates: [],
@@ -58,8 +58,10 @@ export async function mockAppApis(page, { me = null, emailVerified = false } = {
     tagCreated: [],
     restored: [],
     created: [],
-    emailVerify: { sent: 0, codes: [] }
+    emailVerify: { sent: 0, codes: [] },
+    share: { created: [], revoked: 0 }
   };
+  let shareState = initialShare;
 
   await page.route('**/api/auth/me', route => (me
     ? route.fulfill({ json: { user: { ...me, emailVerified } } })
@@ -158,6 +160,31 @@ export async function mockAppApis(page, { me = null, emailVerified = false } = {
       });
     }
     return route.fulfill({ json: REVISION_FIXTURES });
+  });
+
+  // 分享链接: 同样必须注册在 notes** 之后
+  await page.route(/\/api\/notes\/(\d+)\/share$/, route => {
+    const method = route.request().method();
+    if (method === 'GET') return route.fulfill({ json: { share: shareState } });
+    if (method === 'POST') {
+      const body = route.request().postDataJSON() || {};
+      captured.share.created.push(body);
+      const days = Number(body.expiresInDays);
+      shareState = {
+        token: 'sharetoken0001',
+        expires_at: Number.isFinite(days) && days > 0
+          ? new Date(Date.now() + days * 86400000).toISOString()
+          : null,
+        created_at: new Date().toISOString()
+      };
+      return route.fulfill({ json: { share: shareState } });
+    }
+    if (method === 'DELETE') {
+      captured.share.revoked += 1;
+      shareState = null;
+      return route.fulfill({ json: { revoked: 1 } });
+    }
+    return route.fulfill({ json: { ok: true } });
   });
 
   return captured;
