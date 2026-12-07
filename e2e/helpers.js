@@ -14,7 +14,7 @@ export const TEST_USER = {
 
 export const NOTE_FIXTURES = [
   { id: 1, title: '第一篇笔记', content: '<p>内容一</p>', is_pinned: false, position: 0, updated_at: '2026-10-20T10:00:00', category_names: ['前端'], tags: [{ id: 1, name: '前端', color: '#6366f1' }] },
-  { id: 2, title: '第二篇笔记', content: '<p>内容二</p>', is_pinned: false, position: 1, updated_at: '2026-10-20T11:00:00', category_names: [], tags: [] },
+  { id: 2, title: '第二篇笔记', content: '<p>内容二</p><p>参考 [[未创建的主题]]</p>', is_pinned: false, position: 1, updated_at: '2026-10-20T11:00:00', category_names: [], tags: [] },
   { id: 3, title: '第三篇笔记', content: '<p>内容三</p>', is_pinned: false, position: 2, updated_at: '2026-10-20T12:00:00', category_names: [], tags: [] },
   { id: 4, title: '第四篇笔记', content: '<p>内容四</p>', is_pinned: false, position: 3, updated_at: '2026-10-20T13:00:00', category_names: [], tags: [] },
   { id: 5, title: '第五篇笔记', content: '<p>内容五</p>', is_pinned: false, position: 4, updated_at: '2026-10-20T14:00:00', category_names: [], tags: [] }
@@ -57,6 +57,7 @@ export async function mockAppApis(page, { me = null, emailVerified = false } = {
     searches: [],
     tagCreated: [],
     restored: [],
+    created: [],
     emailVerify: { sent: 0, codes: [] }
   };
 
@@ -108,6 +109,27 @@ export async function mockAppApis(page, { me = null, emailVerified = false } = {
     if (path.startsWith('/api/notes/') && method === 'PUT') {
       captured.updates.push(route.request().postDataJSON());
       return route.fulfill({ json: { ok: true } });
+    }
+    if (path === '/api/notes' && method === 'POST') {
+      const body = route.request().postDataJSON() || {};
+      captured.created.push(body);
+      return route.fulfill({
+        status: 201,
+        json: {
+          id: 50,
+          title: body.title,
+          content: body.content || '',
+          is_pinned: false,
+          position: 99,
+          created_at: '2026-12-07T08:00:00',
+          updated_at: '2026-12-07T08:00:00',
+          mastery: 0,
+          planData: null,
+          category_ids: body.category_ids || [],
+          category_names: [],
+          tags: []
+        }
+      });
     }
     if (path === '/api/notes' && method === 'GET') {
       captured.tagFilters.push(url.searchParams.get('tag_id'));

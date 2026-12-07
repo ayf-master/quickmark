@@ -22,7 +22,9 @@
           :key="item.title"
           class="backlink-item"
           :class="{ resolved: item.note }"
-          @click="item.note && store.openNote(item.note)">
+          :data-outlink="item.title"
+          :title="item.note ? '打开这篇笔记' : '点击创建这篇笔记'"
+          @click="onOutlinkClick(item)">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
           </svg>
@@ -31,6 +33,7 @@
             <span v-if="item.annotation" class="annotation-text"> — {{ item.annotation }}</span>
             <span v-if="!item.note" class="unresolved-badge">未创建</span>
           </span>
+          <span v-if="!item.note" class="create-hint" aria-hidden="true">+</span>
         </div>
       </div>
 
@@ -54,6 +57,23 @@
 
 <script setup>
 import { store } from '@/store';
+import { findNoteByTitle } from '@/utils/wiki-link';
+
+// 悬空链接: 已存在同名笔记就直接打开, 否则在当前笔记的分类下建一篇
+async function onOutlinkClick(item) {
+  if (item.note) {
+    store.openNote(item.note);
+    return;
+  }
+  const existing = findNoteByTitle(store.notes, item.title);
+  if (existing) {
+    store.openNote(existing);
+    return;
+  }
+  const categoryId = (store.editingNote?.category_ids || [])[0] || null;
+  const note = await store.createNote(categoryId, item.title, { silent: true });
+  if (note) store.showToast('已创建笔记「' + item.title + '」');
+}
 </script>
 
 <style scoped>
@@ -141,5 +161,21 @@ import { store } from '@/store';
   font-size: 11px;
   color: var(--text-tertiary);
   font-style: italic;
+}
+.create-hint {
+  margin-left: auto;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  line-height: 14px;
+  text-align: center;
+  border-radius: 4px;
+  font-size: 13px;
+  color: var(--text-tertiary);
+  border: 1px solid var(--border-default);
+}
+.backlink-item:hover .create-hint {
+  color: var(--color-accent);
+  border-color: var(--color-accent);
 }
 </style>

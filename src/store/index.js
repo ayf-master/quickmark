@@ -591,7 +591,8 @@ export const store = reactive({
 
   // 真正创建笔记, 由 NewNoteDialog.vue 调
   // categoryId 必须有 (弹层已保证); title 可选, 默认 "新笔记"
-  async createNote(categoryId = null, title = null) {
+  // silent: 由调用方自己提示 (如悬空链接一键建笔记), 不再弹默认 toast
+  async createNote(categoryId = null, title = null, { silent = false } = {}) {
     store.mobileDrawerOpen = false;
     store.mobileCategoryPageOpen = false;
     try {
@@ -610,10 +611,12 @@ export const store = reactive({
         category_names: []
       });
       store.openNote(note);
-      store.showToast('已创建新笔记');
+      if (!silent) store.showToast('已创建新笔记');
+      return note;
     } catch (err) {
       console.error('createNote error:', err);
       store.showToast('创建笔记失败: ' + (err.message || '未知错误'), 'error');
+      return null;
     }
   },
 

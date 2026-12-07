@@ -40,6 +40,7 @@
 - 2026-12-07 标签系统（阶段 8 第 1 步）：新增 `tags` / `note_tags` 两表与 `/api/tags` CRUD；`listNotes` 支持 `tag_id` 过滤且先校验标签归属；`PUT /api/notes/:id` 接受 `tag_ids`，按差异写关联（自动保存不会重复 DELETE/INSERT）；侧边栏新增标签区（含计数），编辑器标题下方可搜索/新建/移除标签。E2E 增 2 例。
 - 2026-12-07 搜索语法（阶段 8 第 2 步）：新增 `prisma/search-query.js` 解析 `tag:` / `cat:` / `title:` / `is:pinned`（引号可含空格），接入 `listNotes`；`tag:`/`cat:` 与显式 `tag_id`/`category_id` 取并集，分类仍含子分类；`title:` 只匹配标题。前端在含语法时跳过本地二次过滤（否则会被整串 `includes` 清空），标题命中用 `splitHighlight` 切片渲染 `<mark>`，不走 `v-html`。
 - 2026-12-07 版本历史（阶段 8 第 3 步）：新增 `note_revisions` 表与 `/api/notes/:id/revisions`（列表/单版/回滚）。快照策略：只在标题或正文真正变化时留档，5 分钟内且长度差 <200 字合并为一版，每篇最多 50 版、90 天过期；回滚前强制存当前状态（`source=restore`），避免"点错没退路"。编辑器标题右侧「历史」入口打开侧滑面板，预览与一键恢复。
+- 2026-12-07 悬空链接（阶段 8 第 4 步）：`BacklinkPanel` 里"未创建"的出链点一下即可建同名笔记并打开；已存在同名笔记则直接跳转；新笔记继承当前笔记的第一个分类。`store.createNote` 增加 `silent` 选项，避免两个 toast 叠加。
 - 部署注意：站点当前是**裸 HTTP :3000**，**不要**设 `NODE_ENV=production`（Secure Cookie 会让登录失效）与 `TRUST_PROXY`（无反代时可伪造 XFF）；上 HTTPS + 反代后再打开这两项。
 
 ---
