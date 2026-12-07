@@ -59,7 +59,8 @@ export async function mockAppApis(page, { me = null, emailVerified = false, shar
     restored: [],
     created: [],
     emailVerify: { sent: 0, codes: [] },
-    share: { created: [], revoked: 0 }
+    share: { created: [], revoked: 0 },
+    imports: []
   };
   let shareState = initialShare;
 
@@ -160,6 +161,22 @@ export async function mockAppApis(page, { me = null, emailVerified = false, shar
       });
     }
     return route.fulfill({ json: REVISION_FIXTURES });
+  });
+
+  // Markdown 导入: 只记录请求体大小, 返回值固定, 便于断言 UI 结果
+  await page.route('**/api/import/markdown', route => {
+    captured.imports.push({ bytes: (route.request().postDataBuffer() || Buffer.alloc(0)).length });
+    return route.fulfill({
+      json: {
+        notes: 2,
+        categories: 1,
+        tags: 1,
+        attachments: 0,
+        skipped: [{ name: 'README.txt', reason: '只支持 .md 或 .zip' }],
+        warnings: [],
+        root_stripped: '我的库'
+      }
+    });
   });
 
   // 分享链接: 同样必须注册在 notes** 之后

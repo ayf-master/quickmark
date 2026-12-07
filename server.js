@@ -17,6 +17,8 @@ const metrics = require('./src/utils/metrics');
 const settingsDAL = require('./prisma/settings');
 const dal = require('./prisma/dal');
 const authMw = require('./prisma/auth');
+const { detectImageExt } = require('./prisma/image-type');
+const markdownImport = require('./prisma/import-markdown');
 
 require('dotenv').config();
 sentry.initSentry();
@@ -161,21 +163,6 @@ const upload = multer({
   }
 });
 
-const IMAGE_SIGNATURES = [
-  { ext: '.png', test: b => b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a },
-  { ext: '.jpg', test: b => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  { ext: '.gif', test: b => b.length >= 6 && (b.toString('ascii', 0, 6) === 'GIF87a' || b.toString('ascii', 0, 6) === 'GIF89a') },
-  { ext: '.webp', test: b => b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP' },
-  { ext: '.bmp', test: b => b.length >= 2 && b.toString('ascii', 0, 2) === 'BM' },
-  { ext: '.ico', test: b => b.length >= 4 && b[0] === 0x00 && b[1] === 0x00 && b[2] === 0x01 && b[3] === 0x00 }
-];
-
-function detectImageExt(buffer) {
-  if (!buffer || buffer.length < 12) return null;
-  const hit = IMAGE_SIGNATURES.find(sig => sig.test(buffer));
-  return hit ? hit.ext : null;
-}
-
 app.use('/uploads', express.static(UPLOAD_DIR, {
   maxAge: '7d',
   setHeaders: (res) => res.setHeader('Cache-Control', 'public, max-age=604800')
@@ -217,6 +204,92 @@ app.post('/api/upload', upload.single('file'), async (req, res) => {
   } catch (err) {
     logger.error('上传失败:', err);
     res.status(500).json({ error: '上传失败' });
+  }
+});
+
+// ==================== Markdown / Obsidian 导入 ====================
+// .md 多选或 .zip 整包; 文件夹结构 → 分类, front-matter 的 tags → 标签,
+// 正文引用到的图片才落盘 (不把整包图片都塞进用户配额)
+const importUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 60 * 1024 * 1024, files: 50 }
+});
+
+app.post('/api/import/markdown', importUpload.array('files', 50), async (req, res) => {
+  try {
+    const files = req.files || [];
+    if (files.length === 0) return res.status(400).json({ error: '请选择 .md 文件或 .zip 压缩包' });
+
+    let options = {};
+    if (typeof req.body.options === 'string' && req.body.options.trim()) {
+      try {
+        options = JSON.parse(req.body.options) || {};
+      } catch (e) {
+        return res.status(400).json({ error: '导入参数格式错误' });
+      }
+    }
+
+    // 文件夹上传时浏览器给的相对路径放在 paths 里, 比 multipart filename 可靠
+    let relPaths = [];
+    if (typeof req.body.paths === 'string' && req.body.paths.trim()) {
+      try {
+        const parsed = JSON.parse(req.body.paths);
+        if (Array.isArray(parsed)) relPaths = parsed;
+      } catch (e) { /* 忽略, 退回 originalname */ }
+    }
+    const uploadFiles = files.map((file, i) => ({
+      ...file,
+      originalname: relPaths[i] || file.originalname
+    }));
+
+    const prisma = prismaModule.getPrisma();
+    const usage = await dal.getUploadUsage(req.user.id, prisma);
+    let uploadCount = usage._count.id;
+    let uploadBytes = usage._sum.size || 0;
+
+    const saveAttachment = async (buffer, meta) => {
+      if (uploadCount >= UPLOAD_MAX_FILES || uploadBytes + buffer.length > UPLOAD_MAX_BYTES) {
+        const err = new Error('图片存储空间已满');
+        err.statusCode = 429;
+        throw err;
+      }
+      const filename = Date.now().toString(36) + '-' + crypto.randomBytes(8).toString('hex') + meta.ext;
+      const filePath = path.join(UPLOAD_DIR, filename);
+      await fs.promises.writeFile(filePath, buffer, { flag: 'wx' });
+      try {
+        await dal.createUpload({
+          filename,
+          userId: req.user.id,
+          size: buffer.length,
+          mimeType: meta.mime
+        }, prisma);
+      } catch (dbErr) {
+        await fs.promises.unlink(filePath).catch(() => {});
+        throw dbErr;
+      }
+      uploadCount += 1;
+      uploadBytes += buffer.length;
+      return { url: '/uploads/' + filename };
+    };
+
+    const summary = await markdownImport.importBundle({
+      userId: req.user.id,
+      files: uploadFiles,
+      prisma,
+      saveAttachment,
+      options
+    });
+
+    invalidateNoteCache(req.user.id);
+    invalidateCategoryCache(req.user.id);
+    invalidateTagCache(req.user.id);
+    res.json(summary);
+  } catch (err) {
+    if (err.statusCode && err.statusCode < 500) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    logger.error('Markdown 导入失败:', err);
+    res.status(500).json({ error: '导入失败, 请检查文件后重试' });
   }
 });
 

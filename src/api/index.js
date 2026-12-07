@@ -355,6 +355,17 @@ const API = {
     }
     return json;
   },
+  // ===== Markdown / Obsidian 导入 =====
+  async importMarkdown(formData) {
+    // 不用手写 Content-Type: 浏览器要给 multipart 补 boundary
+    const resp = await authedFetch('/api/import/markdown', {
+      method: 'POST',
+      body: formData
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '导入失败');
+    return json;
+  },
   async reorderNotes(ids) {    const resp = await authedFetch('/api/notes/reorder', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },

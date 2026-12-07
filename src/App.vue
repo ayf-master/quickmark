@@ -17,7 +17,7 @@
     </div>
     <LoginView v-else-if="!loggedIn" :initialError="initialError" @success="onLoginSuccess" />
     <template v-else>
-      <AppHeader @logout="onLogout" @openFeedback="feedbackVisible = true" @openFeedbackAdmin="feedbackAdminVisible = true" />
+      <AppHeader @logout="onLogout" @openFeedback="feedbackVisible = true" @openFeedbackAdmin="feedbackAdminVisible = true" @openImport="importVisible = true" />
       <!-- 三栏宽度由内联 CSS 变量驱动: Sidebar/NoteList 内部仍用 var(--sidebar-width) 等 -->
       <div class="app-layout flex-1 min-h-0"
         :style="{
@@ -61,6 +61,7 @@
       <NewNoteDialog />
       <ShortcutHelp />
       <PreferenceDialog />
+      <ImportDialog :visible="importVisible" @close="importVisible = false" />
       <UserGuide />
       <OnboardingTour />
       <KnowledgeGraph />
@@ -87,6 +88,7 @@ import CategoryDialog from '@/components/CategoryDialog.vue';
 import NewNoteDialog from '@/components/NewNoteDialog.vue';
 import ShortcutHelp from '@/components/ShortcutHelp.vue';
 import PreferenceDialog from '@/components/PreferenceDialog.vue';
+import ImportDialog from '@/components/ImportDialog.vue';
 import UserGuide from '@/components/UserGuide.vue';
 import OnboardingTour from '@/components/OnboardingTour.vue';
 import Toast from '@/components/Toast.vue';
@@ -105,6 +107,7 @@ const loggedIn = ref(false);
 const initialError = ref('');
 const feedbackVisible = ref(false);
 const feedbackAdminVisible = ref(false);
+const importVisible = ref(false);
 
 // ===== 三栏宽度拖拽 (Blender 风格) =====
 // 规则与计算在 src/utils/layout.js (纯函数, 有单测), 这里只做状态搬运
