@@ -37,17 +37,19 @@ async function issueEmailVerification(userId, email, username, prisma) {
 
   // delivered = 真的投递到用户邮箱 (未配 SMTP 时走 Ethereal, 用户收不到, 不算投递)
   let delivered = false;
+  let configured = false;
   try {
     const emailMod = getEmail();
+    configured = emailMod.isRealSmtp();
     await emailMod.sendVerificationEmail({ to: email, code, username });
-    delivered = emailMod.isRealSmtp();
+    delivered = configured;
   } catch (mailErr) {
     logger.warn('[邮箱验证] 邮件发送失败:', mailErr.message);
     if (process.env.ALLOW_DEV_CODE === '1' && process.env.NODE_ENV !== 'production') {
       logger.info('[邮箱验证] 开发验证码: ' + code);
     }
   }
-  return { code, delivered };
+  return { code, delivered, configured };
 }
 const { Prisma } = require('@prisma/client');
 const rateLimit = require('express-rate-limit');
@@ -264,15 +266,21 @@ router.post('/send-verification', auth.requireAuth, verificationLimiter, async (
     const user = await require('./dal').findUserById(req.user.id, prisma);
     if (!user) return res.status(401).json({ error: '用户不存在' });
     if (user.emailVerifiedAt) return res.status(400).json({ error: '邮箱已验证' });
-    const { code, delivered } = await issueEmailVerification(user.id, user.email, user.username, prisma);
+    const { code, delivered, configured } = await issueEmailVerification(
+      user.id, user.email, user.username, prisma
+    );
 
-    // 开发兜底: 未配 SMTP 且显式开了 ALLOW_DEV_CODE=1 时回显验证码, 便于本地跑通
+    // 开发兜底: 没投递成功且显式开了 ALLOW_DEV_CODE=1 时回显验证码 (生产恒为 0, 不会漏码)
     const devCodeOn = !delivered && process.env.ALLOW_DEV_CODE === '1'
-      && process.env.NODE_ENV !== 'production' && !process.env.SMTP_HOST;
+      && process.env.NODE_ENV !== 'production';
 
     // 既没真投递、也不允许回显 → 说真话, 别让用户等着永远收不到的邮件
     if (!delivered && !devCodeOn) {
-      return res.status(503).json({ error: '邮件服务未配置, 暂时无法发送验证码' });
+      return res.status(503).json({
+        error: configured
+          ? '验证码发送失败, 请稍后重试'
+          : '邮件服务未配置, 暂时无法发送验证码'
+      });
     }
 
     res.json({
