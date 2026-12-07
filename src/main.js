@@ -6,21 +6,23 @@
 // 4. 注册全局键盘快捷键 (登录后才生效, 但挂载不报错)
 // CSS import: Vite 会走 PostCSS, 把 @tailwind 指令编译成实际 utility
 import '@/../css/tailwind.css';
-import { createApp } from 'vue';
+import { createApp, defineAsyncComponent } from 'vue';
 import { store } from '@/store';
 import { installTestHook } from '@/composables/useTestHook';
 import { initFrontendSentry } from '@/utils/frontend-sentry';
 import App from '@/App.vue';
-import ShareView from '@/components/ShareView.vue';
 
 // /s/<token> 是公开只读分享页: 不挂主应用, 避免走登录流程
 const shareMatch = window.location.pathname.match(/^\/s\/([A-Za-z0-9_-]+)\/?$/);
 const shareToken = shareMatch ? shareMatch[1] : '';
 const isSharePage = Boolean(shareToken);
 
-const app = isSharePage
-  ? createApp(ShareView, { token: shareToken })
-  : createApp(App);
+// 分享页按需加载: 它带着 markdown-it + DOMPurify, 静态 import 会让这两个
+// 大依赖被 index.html 预加载, 而这些只有"打开笔记/打开分享页"时才用得上
+const ShareView = defineAsyncComponent(() => import('@/components/ShareView.vue'));
+const RootComponent = isSharePage ? ShareView : App;
+
+const app = createApp(RootComponent, isSharePage ? { token: shareToken } : {});
 initFrontendSentry(app);
 app.mount('#app-root');
 

@@ -53,7 +53,23 @@ export default defineConfig(({ mode }) => {
       outDir: 'dist',
       // 空 dist 操作改由 npm script 自己处理 (rm -rf), 避免 Windows 平台
       // Vite 自带的 safe-delete trash 操作被沙箱拦截导致构建卡住
-      emptyOutDir: false
+      emptyOutDir: false,
+      rollupOptions: {
+        output: {
+          // 主包 500 kB+ 时首屏要等一个巨大的 JS, 拆成:
+          //   vendor-vue / vendor-markdown / vendor-d3 / vendor-sentry
+          // 好处是并行下载 + 版本不变时命中强缓存 (文件名带 hash)
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('d3-')) return 'vendor-d3';
+            if (/markdown-it|dompurify|linkify-it|mdurl|uc\.micro|punycode/.test(id)) return 'vendor-markdown';
+            // 没有 DSN 时整个 Sentry SDK 会被摇树掉, 硬拆只会产生空 chunk
+            if (env.VITE_SENTRY_DSN && id.includes('@sentry')) return 'vendor-sentry';
+            if (id.includes('@vue/') || /[\\/]node_modules[\\/]vue[\\/]/.test(id)) return 'vendor-vue';
+            return undefined;
+          }
+        }
+      }
     }
   };
 });

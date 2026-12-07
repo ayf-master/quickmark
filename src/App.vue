@@ -78,25 +78,27 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, defineAsyncComponent } from 'vue';
 import { store } from '@/store';
 import AppHeader from '@/components/AppHeader.vue';
 import Sidebar from '@/components/Sidebar.vue';
 import NoteList from '@/components/NoteList.vue';
-import NoteEditor from '@/components/NoteEditor.vue';
 import CategoryDialog from '@/components/CategoryDialog.vue';
 import NewNoteDialog from '@/components/NewNoteDialog.vue';
 import ShortcutHelp from '@/components/ShortcutHelp.vue';
 import PreferenceDialog from '@/components/PreferenceDialog.vue';
-import ImportDialog from '@/components/ImportDialog.vue';
-import UserGuide from '@/components/UserGuide.vue';
-import OnboardingTour from '@/components/OnboardingTour.vue';
 import Toast from '@/components/Toast.vue';
 import LoginView from '@/components/LoginView.vue';
 import FeedbackDialog from '@/components/FeedbackDialog.vue';
-import FeedbackAdmin from '@/components/FeedbackAdmin.vue';
-import KnowledgeGraph from '@/components/KnowledgeGraph.vue';
 import ExtensionSlot from '@/components/ExtensionSlot.vue';
+// 按需加载: 这几个组件要么重 (d3 知识图谱 / 新手引导), 要么只有特定操作才打开,
+// 静态 import 会全部压进首屏主包
+const NoteEditor = defineAsyncComponent(() => import('@/components/NoteEditor.vue'));
+const KnowledgeGraph = defineAsyncComponent(() => import('@/components/KnowledgeGraph.vue'));
+const ImportDialog = defineAsyncComponent(() => import('@/components/ImportDialog.vue'));
+const UserGuide = defineAsyncComponent(() => import('@/components/UserGuide.vue'));
+const OnboardingTour = defineAsyncComponent(() => import('@/components/OnboardingTour.vue'));
+const FeedbackAdmin = defineAsyncComponent(() => import('@/components/FeedbackAdmin.vue'));
 import MobileCategoryPage from '@/components/MobileCategoryPage.vue';
 import LayoutResizer from '@/components/LayoutResizer.vue';
 import API from '@/api/index.js';

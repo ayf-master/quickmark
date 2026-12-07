@@ -286,7 +286,7 @@ import FeaturePanel from '@/components/FeaturePanel.vue';
 // 异步加载: featureManifest 里已注册为按需组件, 这里若静态 import 会把它打进主包,
 // 导致 "dynamically imported but also statically imported" 警告 + 懒加载失效
 const CanvasBoard = defineAsyncComponent(() => import('@/components/CanvasBoard.vue'));
-import GanttChart from '@/components/GanttChart.vue';
+const GanttChart = defineAsyncComponent(() => import('@/components/GanttChart.vue'));
 
 const isAdmin = computed(() => store.currentUser?.role === 'admin');
 
