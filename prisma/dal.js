@@ -13,6 +13,7 @@
 const { Prisma } = require('@prisma/client');
 const cache = require('../src/utils/cache');
 const logger = require('../src/utils/logger');
+const { parseSearchQuery } = require('./search-query');
 
 // ==================== 用户 (User) ====================
 
@@ -162,21 +163,33 @@ async function getCategoryNoteCounts(rootIds, prisma) {
 }
 
 /** 全文检索笔记 id (notes.title + notes.content, 需 ngram 解析器的 FULLTEXT 索引才生效)
+ *  titleOnly: 只匹配标题 (对应搜索语法 title:)
  *  返回命中 id 列表; 若索引缺失/语法异常, 自动降级为 LIKE, 保证搜索始终可用 */
-async function searchNoteIds(userId, search, prisma) {
+async function searchNoteIds(userId, search, prisma, { titleOnly = false } = {}) {
   const terms = search.trim().split(/\s+/).filter(Boolean).map(t => '+' + t + '*').join(' ');
   if (!terms) return [];
   try {
-    const rows = await prisma.$queryRaw`
-      SELECT n.id FROM notes n
-      WHERE n.user_id = ${userId}
-        AND MATCH(n.title, n.content) AGAINST (${terms} IN BOOLEAN MODE)
-    `;
+    const rows = titleOnly
+      ? await prisma.$queryRaw`
+          SELECT n.id FROM notes n
+          WHERE n.user_id = ${userId}
+            AND MATCH(n.title) AGAINST (${terms} IN BOOLEAN MODE)
+        `
+      : await prisma.$queryRaw`
+          SELECT n.id FROM notes n
+          WHERE n.user_id = ${userId}
+            AND MATCH(n.title, n.content) AGAINST (${terms} IN BOOLEAN MODE)
+        `;
     return rows.map(r => r.id);
   } catch (e) {
     logger.warn('FULLTEXT 搜索不可用, 降级 LIKE:', e.message);
     const notes = await prisma.note.findMany({
-      where: { userId, OR: [{ title: { contains: search } }, { content: { contains: search } }] },
+      where: {
+        userId,
+        OR: titleOnly
+          ? [{ title: { contains: search } }]
+          : [{ title: { contains: search } }, { content: { contains: search } }]
+      },
       select: { id: true }
     });
     return notes.map(n => n.id);
@@ -185,23 +198,41 @@ async function searchNoteIds(userId, search, prisma) {
 
 // ==================== 笔记 (Note) ====================
 
-/** GET /api/notes — 笔记列表 (支持 search / category_id / tag_id / pinned) */
+/** GET /api/notes — 笔记列表
+ *  支持 search (含 tag:/cat:/title:/is:pinned 语法) / category_id / tag_id / pinned */
 async function listNotes(userId, { search, category_id, tag_id, pinned }, prisma) {
   const where = { userId };  // 阶段 4: 多用户隔离
-  if (search) {
-    // 走 FULLTEXT + ngram 索引做中文全文检索, 失败自动降级 LIKE
-    const ids = await searchNoteIds(userId, search, prisma);
+  const parsed = parseSearchQuery(search);
+
+  // 关键词: 走 FULLTEXT + ngram 索引做中文全文检索, 失败自动降级 LIKE
+  if (parsed.text) {
+    const ids = await searchNoteIds(userId, parsed.text, prisma, { titleOnly: parsed.titleOnly });
     if (ids.length === 0) return [];
     where.id = { in: ids };
   }
-  if (pinned === 'true' || pinned === true) {
+
+  if (pinned === 'true' || pinned === true || parsed.pinned) {
     where.isPinned = true;
   }
+
+  // 分类过滤: 显式 category_id 与 cat: 语法取并集
+  const categoryFilter = new Set();
   if (category_id) {
-    const ids = String(category_id).split(',').map(s => parseInt(s)).filter(Boolean);
+    String(category_id).split(',').map(s => parseInt(s)).filter(Boolean)
+      .forEach(id => categoryFilter.add(id));
+  }
+  if (parsed.categories.length > 0) {
+    const named = await prisma.category.findMany({
+      where: { userId, name: { in: parsed.categories } },
+      select: { id: true }
+    });
+    if (named.length === 0) return [];
+    named.forEach(c => categoryFilter.add(c.id));
+  }
+  if (categoryFilter.size > 0) {
     // 阶段 4: 验证传入的分类都归当前用户, 防止越权
     const owned = await prisma.category.findMany({
-      where: { id: { in: ids }, userId },
+      where: { id: { in: [...categoryFilter] }, userId },
       select: { id: true }
     });
     const ownedIds = owned.map(c => c.id);
@@ -209,17 +240,32 @@ async function listNotes(userId, { search, category_id, tag_id, pinned }, prisma
     const allIds = await getDescendantIds(ownedIds, prisma);
     where.categories = { some: { categoryId: { in: allIds } } };
   }
+
+  // 标签过滤: 显式 tag_id 与 tag: 语法取并集
+  const tagFilter = new Set();
   if (tag_id) {
-    const ids = String(tag_id).split(',').map(s => parseInt(s)).filter(Boolean);
+    String(tag_id).split(',').map(s => parseInt(s)).filter(Boolean)
+      .forEach(id => tagFilter.add(id));
+  }
+  if (parsed.tags.length > 0) {
+    const named = await prisma.tag.findMany({
+      where: { userId, name: { in: parsed.tags } },
+      select: { id: true }
+    });
+    if (named.length === 0) return [];
+    named.forEach(t => tagFilter.add(t.id));
+  }
+  if (tagFilter.size > 0) {
     // 同样先验证标签归属, 防止用别人的 tagId 探测
     const owned = await prisma.tag.findMany({
-      where: { id: { in: ids }, userId },
+      where: { id: { in: [...tagFilter] }, userId },
       select: { id: true }
     });
     const ownedIds = owned.map(t => t.id);
     if (ownedIds.length === 0) return [];
     where.tags = { some: { tagId: { in: ownedIds } } };
   }
+
   const rows = await prisma.note.findMany({
     where,
     include: {

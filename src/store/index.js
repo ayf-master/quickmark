@@ -260,8 +260,11 @@ export const store = reactive({
     let list = store.notes;
     if (store.showPinnedOnly) list = list.filter(n => n.is_pinned);
     // 前端二次过滤 (后端 search 通常只匹配标题; 这里补内容模糊)
-    const q = (store.searchQuery || '').trim().toLowerCase();
-    if (q) {
+    // 用了 tag:/cat:/title:/is: 语法时交给后端, 本地不再按整串匹配, 否则会把结果全过滤掉
+    const raw = (store.searchQuery || '').trim();
+    const hasSyntax = /(^|\s)(tag|cat|title|is):/i.test(raw);
+    const q = raw.toLowerCase();
+    if (q && !hasSyntax) {
       list = list.filter(n => {
         const title = (n.title || '').toLowerCase();
         const content = (n.content || '').toLowerCase();
@@ -269,6 +272,14 @@ export const store = reactive({
       });
     }
     return list;
+  }),
+
+  // 标题命中高亮用的纯关键词 (去掉 tag:/cat:/is: 这类跨字段语法)
+  searchHighlightText: computed(() => {
+    const raw = (store.searchQuery || '').trim();
+    if (!raw) return '';
+    if (/(^|\s)(tag|cat|is):/i.test(raw)) return '';
+    return raw.replace(/(^|\s)title:/gi, ' ').replace(/\s+/g, ' ').trim();
   }),
 
   listTitle: computed(() => {

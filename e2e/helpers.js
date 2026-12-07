@@ -49,6 +49,7 @@ export async function mockAppApis(page, { me = null, emailVerified = false } = {
     reorder: [],
     updates: [],
     tagFilters: [],
+    searches: [],
     tagCreated: [],
     emailVerify: { sent: 0, codes: [] }
   };
@@ -104,6 +105,7 @@ export async function mockAppApis(page, { me = null, emailVerified = false } = {
     }
     if (path === '/api/notes' && method === 'GET') {
       captured.tagFilters.push(url.searchParams.get('tag_id'));
+      captured.searches.push(url.searchParams.get('search'));
       return route.fulfill({ json: NOTE_FIXTURES });
     }
     return route.fulfill({ json: { ok: true } });
