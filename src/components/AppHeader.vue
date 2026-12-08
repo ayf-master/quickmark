@@ -170,6 +170,21 @@
             <span>使用指南</span>
           </button>
 
+          <!-- 导入文档 (Markdown / Word / PPT / zip) -->
+          <button
+            class="w-full text-left px-4 py-2 text-sm flex items-center gap-2 transition-colors"
+            style="color: var(--text-primary);"
+            data-open-import
+            @click="onOpenImport"
+            @mouseenter="(e) => e.currentTarget.style.background = 'var(--bg-panel)'"
+            @mouseleave="(e) => e.currentTarget.style.background = 'transparent'">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1M12 12V4m0 8l-3-3m3 3l3-3"/>
+            </svg>
+            <span>导入文档</span>
+          </button>
+
           <!-- 新手引导 (重看) -->
           <button
             class="w-full text-left px-4 py-2 text-sm flex items-center gap-2 transition-colors"
@@ -271,7 +286,7 @@ import FeaturePanel from '@/components/FeaturePanel.vue';
 // 异步加载: featureManifest 里已注册为按需组件, 这里若静态 import 会把它打进主包,
 // 导致 "dynamically imported but also statically imported" 警告 + 懒加载失效
 const CanvasBoard = defineAsyncComponent(() => import('@/components/CanvasBoard.vue'));
-import GanttChart from '@/components/GanttChart.vue';
+const GanttChart = defineAsyncComponent(() => import('@/components/GanttChart.vue'));
 
 const isAdmin = computed(() => store.currentUser?.role === 'admin');
 
@@ -283,8 +298,12 @@ function onOpenFeedbackAdmin() {
   menuOpen.value = false;
   emit('openFeedbackAdmin');
 }
+function onOpenImport() {
+  menuOpen.value = false;
+  emit('openImport');
+}
 
-const emit = defineEmits(['logout', 'openFeedback', 'openFeedbackAdmin']);
+const emit = defineEmits(['logout', 'openFeedback', 'openFeedbackAdmin', 'openImport']);
 const menuOpen = ref(false);
 const menuRef = ref(null);
 

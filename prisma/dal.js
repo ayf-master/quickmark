@@ -11,8 +11,10 @@
  *   - 401/403 抛带 statusCode 的 Error, server.js 统一处理
  */
 const { Prisma } = require('@prisma/client');
+const crypto = require('crypto');
 const cache = require('../src/utils/cache');
 const logger = require('../src/utils/logger');
+const { parseSearchQuery } = require('./search-query');
 
 // ==================== 用户 (User) ====================
 
@@ -162,21 +164,33 @@ async function getCategoryNoteCounts(rootIds, prisma) {
 }
 
 /** 全文检索笔记 id (notes.title + notes.content, 需 ngram 解析器的 FULLTEXT 索引才生效)
+ *  titleOnly: 只匹配标题 (对应搜索语法 title:)
  *  返回命中 id 列表; 若索引缺失/语法异常, 自动降级为 LIKE, 保证搜索始终可用 */
-async function searchNoteIds(userId, search, prisma) {
+async function searchNoteIds(userId, search, prisma, { titleOnly = false } = {}) {
   const terms = search.trim().split(/\s+/).filter(Boolean).map(t => '+' + t + '*').join(' ');
   if (!terms) return [];
   try {
-    const rows = await prisma.$queryRaw`
-      SELECT n.id FROM notes n
-      WHERE n.user_id = ${userId}
-        AND MATCH(n.title, n.content) AGAINST (${terms} IN BOOLEAN MODE)
-    `;
+    const rows = titleOnly
+      ? await prisma.$queryRaw`
+          SELECT n.id FROM notes n
+          WHERE n.user_id = ${userId}
+            AND MATCH(n.title) AGAINST (${terms} IN BOOLEAN MODE)
+        `
+      : await prisma.$queryRaw`
+          SELECT n.id FROM notes n
+          WHERE n.user_id = ${userId}
+            AND MATCH(n.title, n.content) AGAINST (${terms} IN BOOLEAN MODE)
+        `;
     return rows.map(r => r.id);
   } catch (e) {
     logger.warn('FULLTEXT 搜索不可用, 降级 LIKE:', e.message);
     const notes = await prisma.note.findMany({
-      where: { userId, OR: [{ title: { contains: search } }, { content: { contains: search } }] },
+      where: {
+        userId,
+        OR: titleOnly
+          ? [{ title: { contains: search } }]
+          : [{ title: { contains: search } }, { content: { contains: search } }]
+      },
       select: { id: true }
     });
     return notes.map(n => n.id);
@@ -185,23 +199,41 @@ async function searchNoteIds(userId, search, prisma) {
 
 // ==================== 笔记 (Note) ====================
 
-/** GET /api/notes — 笔记列表 (支持 search / category_id / pinned) */
-async function listNotes(userId, { search, category_id, pinned }, prisma) {
+/** GET /api/notes — 笔记列表
+ *  支持 search (含 tag:/cat:/title:/is:pinned 语法) / category_id / tag_id / pinned */
+async function listNotes(userId, { search, category_id, tag_id, pinned }, prisma) {
   const where = { userId };  // 阶段 4: 多用户隔离
-  if (search) {
-    // 走 FULLTEXT + ngram 索引做中文全文检索, 失败自动降级 LIKE
-    const ids = await searchNoteIds(userId, search, prisma);
+  const parsed = parseSearchQuery(search);
+
+  // 关键词: 走 FULLTEXT + ngram 索引做中文全文检索, 失败自动降级 LIKE
+  if (parsed.text) {
+    const ids = await searchNoteIds(userId, parsed.text, prisma, { titleOnly: parsed.titleOnly });
     if (ids.length === 0) return [];
     where.id = { in: ids };
   }
-  if (pinned === 'true' || pinned === true) {
+
+  if (pinned === 'true' || pinned === true || parsed.pinned) {
     where.isPinned = true;
   }
+
+  // 分类过滤: 显式 category_id 与 cat: 语法取并集
+  const categoryFilter = new Set();
   if (category_id) {
-    const ids = String(category_id).split(',').map(s => parseInt(s)).filter(Boolean);
+    String(category_id).split(',').map(s => parseInt(s)).filter(Boolean)
+      .forEach(id => categoryFilter.add(id));
+  }
+  if (parsed.categories.length > 0) {
+    const named = await prisma.category.findMany({
+      where: { userId, name: { in: parsed.categories } },
+      select: { id: true }
+    });
+    if (named.length === 0) return [];
+    named.forEach(c => categoryFilter.add(c.id));
+  }
+  if (categoryFilter.size > 0) {
     // 阶段 4: 验证传入的分类都归当前用户, 防止越权
     const owned = await prisma.category.findMany({
-      where: { id: { in: ids }, userId },
+      where: { id: { in: [...categoryFilter] }, userId },
       select: { id: true }
     });
     const ownedIds = owned.map(c => c.id);
@@ -209,9 +241,38 @@ async function listNotes(userId, { search, category_id, pinned }, prisma) {
     const allIds = await getDescendantIds(ownedIds, prisma);
     where.categories = { some: { categoryId: { in: allIds } } };
   }
+
+  // 标签过滤: 显式 tag_id 与 tag: 语法取并集
+  const tagFilter = new Set();
+  if (tag_id) {
+    String(tag_id).split(',').map(s => parseInt(s)).filter(Boolean)
+      .forEach(id => tagFilter.add(id));
+  }
+  if (parsed.tags.length > 0) {
+    const named = await prisma.tag.findMany({
+      where: { userId, name: { in: parsed.tags } },
+      select: { id: true }
+    });
+    if (named.length === 0) return [];
+    named.forEach(t => tagFilter.add(t.id));
+  }
+  if (tagFilter.size > 0) {
+    // 同样先验证标签归属, 防止用别人的 tagId 探测
+    const owned = await prisma.tag.findMany({
+      where: { id: { in: [...tagFilter] }, userId },
+      select: { id: true }
+    });
+    const ownedIds = owned.map(t => t.id);
+    if (ownedIds.length === 0) return [];
+    where.tags = { some: { tagId: { in: ownedIds } } };
+  }
+
   const rows = await prisma.note.findMany({
     where,
-    include: { categories: { include: { category: true } } },
+    include: {
+      categories: { include: { category: true } },
+      tags: { include: { tag: true } }
+    },
     // 不再按 is_pinned 置顶: 收藏只是个标记, 笔记应停在它本来的位置
     orderBy: [{ position: 'asc' }, { updatedAt: 'desc' }]
   });
@@ -224,17 +285,38 @@ async function getNote(userId, id, prisma) {
   const noteId = parseInt(id);
   const cacheKey = 'note:' + userId + ':' + noteId;
   return cache.wrap(cacheKey, 600, async () => {
-    const note = await prisma.note.findUnique({
-      where: { id: noteId },
-      include: { categories: { include: { category: true } } }
-    });
-    if (!note || note.userId !== userId) return null;
-    return formatNote(note);
+  const note = await prisma.note.findUnique({
+    where: { id: noteId },
+    include: {
+      categories: { include: { category: true } },
+      tags: { include: { tag: true } }
+    }
+  });
+  if (!note || note.userId !== userId) return null;
+  return formatNote(note);
   });
 }
 
+/** 校验标签归属并去重; 传 undefined 返回 [] */async function assertOwnedTagIds(userId, tagIds, prisma) {
+  if (!Array.isArray(tagIds) || tagIds.length === 0) return [];
+  const ids = [...new Set(tagIds.map(t => parseInt(t)).filter(Number.isInteger))];
+  if (ids.length === 0) return [];
+  const owned = await prisma.tag.findMany({
+    where: { id: { in: ids }, userId },
+    select: { id: true }
+  });
+  const ownedIds = new Set(owned.map(t => t.id));
+  const invalid = ids.filter(tid => !ownedIds.has(tid));
+  if (invalid.length > 0) {
+    const err = new Error(`标签 ${invalid.join(',')} 不存在或不属于当前用户`);
+    err.statusCode = 400;
+    throw err;
+  }
+  return ids;
+}
+
 /** POST /api/notes — 创建笔记 */
-async function createNote(userId, { title, content, category_ids }, prisma) {
+async function createNote(userId, { title, content, category_ids, tag_ids }, prisma) {
   if (!title || !title.trim()) {
     const err = new Error('标题不能为空');
     err.statusCode = 400;
@@ -263,6 +345,8 @@ async function createNote(userId, { title, content, category_ids }, prisma) {
   });
   const nextPosition = (maxPos._max.position ?? -1) + 1;
 
+  const ownedTagIds = await assertOwnedTagIds(userId, tag_ids, prisma);
+
   const note = await prisma.note.create({
     data: {
       title: title.trim(),
@@ -271,15 +355,21 @@ async function createNote(userId, { title, content, category_ids }, prisma) {
       position: nextPosition,
       categories: category_ids && category_ids.length > 0
         ? { create: category_ids.map(cid => ({ categoryId: cid })) }
+        : undefined,
+      tags: ownedTagIds.length > 0
+        ? { create: ownedTagIds.map(tid => ({ tagId: tid })) }
         : undefined
     },
-    include: { categories: { include: { category: true } } }
+    include: {
+      categories: { include: { category: true } },
+      tags: { include: { tag: true } }
+    }
   });
   return formatNote(note);
 }
 
 /** PUT /api/notes/:id — 更新笔记 */
-async function updateNote(userId, id, { title, content, is_pinned, category_ids, planData }, prisma) {
+async function updateNote(userId, id, { title, content, is_pinned, category_ids, tag_ids, planData }, prisma) {
   const noteId = parseInt(id);
   if (title !== undefined && !title.trim()) {
     const err = new Error('标题不能为空');
@@ -293,15 +383,25 @@ async function updateNote(userId, id, { title, content, is_pinned, category_ids,
     err.statusCode = 404;
     throw err;
   }
+  // 真正改了标题/正文才留快照; 只改标签/分类/收藏不产生噪音
+  const willChange = (title !== undefined && title.trim() !== existing.title)
+    || (content !== undefined && content !== existing.content);
+  if (willChange) {
+    await maybeSnapshotRevision(userId, existing, {}, prisma);
+  }
+
   const data = {};
   if (title !== undefined) data.title = title.trim();
   if (content !== undefined) data.content = content;
   if (is_pinned !== undefined) data.isPinned = is_pinned;
   if (planData !== undefined) data.planData = planData;
 
-  // 分类替换需要事务: 删旧 + 插新 + 验证新分类归属
-  if (category_ids !== undefined) {
-    if (category_ids.length > 0) {
+  const hasCategories = category_ids !== undefined;
+  const hasTags = tag_ids !== undefined;
+
+  // 分类/标签替换需要事务: 删旧 + 插新 + 验证归属
+  if (hasCategories || hasTags) {
+    if (hasCategories && category_ids.length > 0) {
       const owned = await prisma.category.findMany({
         where: { id: { in: category_ids }, userId },
         select: { id: true }
@@ -314,17 +414,38 @@ async function updateNote(userId, id, { title, content, is_pinned, category_ids,
         throw err;
       }
     }
+    // 标签先校验归属; 自动保存会频繁带 tag_ids, 所以下面按差异写, 无变化不产生 SQL
+    const nextTagIds = hasTags ? await assertOwnedTagIds(userId, tag_ids, prisma) : null;
+
     return prisma.$transaction(async (tx) => {
-      await tx.noteCategory.deleteMany({ where: { noteId } });
-      if (category_ids.length > 0) {
-        await tx.noteCategory.createMany({
-          data: category_ids.map(cid => ({ noteId, categoryId: cid }))
-        });
+      if (hasCategories) {
+        await tx.noteCategory.deleteMany({ where: { noteId } });
+        if (category_ids.length > 0) {
+          await tx.noteCategory.createMany({
+            data: category_ids.map(cid => ({ noteId, categoryId: cid }))
+          });
+        }
+      }
+      if (hasTags) {
+        const current = await tx.noteTag.findMany({ where: { noteId }, select: { tagId: true } });
+        const before = new Set(current.map(r => r.tagId));
+        const after = new Set(nextTagIds);
+        const toAdd = [...after].filter(tid => !before.has(tid));
+        const toRemove = [...before].filter(tid => !after.has(tid));
+        if (toAdd.length > 0) {
+          await tx.noteTag.createMany({ data: toAdd.map(tagId => ({ noteId, tagId })) });
+        }
+        if (toRemove.length > 0) {
+          await tx.noteTag.deleteMany({ where: { noteId, tagId: { in: toRemove } } });
+        }
       }
       return tx.note.update({
         where: { id: noteId },
         data,
-        include: { categories: { include: { category: true } } }
+        include: {
+          categories: { include: { category: true } },
+          tags: { include: { tag: true } }
+        }
       }).then(formatNote);
     });
   }
@@ -335,7 +456,10 @@ async function updateNote(userId, id, { title, content, is_pinned, category_ids,
   const note = await prisma.note.update({
     where: { id: noteId },
     data,
-    include: { categories: { include: { category: true } } }
+    include: {
+      categories: { include: { category: true } },
+      tags: { include: { tag: true } }
+    }
   });
   return formatNote(note);
 }
@@ -513,8 +637,340 @@ function formatNote(note) {
     mastery: note.mastery ?? 0,
     planData: note.planData || null,
     category_ids: ids,
-    category_names: names ? names.split(',') : []
+    category_names: names ? names.split(',') : [],
+    tags: (note.tags || [])
+      .filter(t => t.tag && t.tag.name)
+      .map(t => ({ id: t.tagId, name: t.tag.name, color: t.tag.color }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh'))
   };
+}
+
+// ==================== 版本历史 (NoteRevision) ====================
+
+const REVISION_WINDOW_MS = 5 * 60 * 1000;   // 5 分钟内的连续保存合并成一版
+const REVISION_MIN_DELTA = 200;             // 或内容长度变化超过 200 字才另起一版
+const REVISION_MAX_PER_NOTE = 50;
+const REVISION_TTL_DAYS = 90;
+
+/** 给"改动前"的笔记状态留一份快照
+ *  force: 回滚前强制留档 (否则回滚后无法撤销)
+ *  返回新建的快照; 被合并/跳过时返回 null */
+async function maybeSnapshotRevision(userId, note, { source = 'auto', force = false } = {}, prisma) {
+  const now = Date.now();
+  const latest = await prisma.noteRevision.findFirst({
+    where: { noteId: note.id, userId },
+    orderBy: { createdAt: 'desc' },
+    select: { createdAt: true, content: true }
+  });
+
+  if (!force && latest) {
+    const withinWindow = now - new Date(latest.createdAt).getTime() < REVISION_WINDOW_MS;
+    const delta = Math.abs((note.content || '').length - (latest.content || '').length);
+    if (withinWindow && delta < REVISION_MIN_DELTA) return null;
+  }
+
+  const rev = await prisma.noteRevision.create({
+    data: {
+      noteId: note.id,
+      userId,
+      title: note.title,
+      content: note.content || '',
+      planData: note.planData ?? undefined,
+      source
+    }
+  });
+
+  // 清理超量旧版 + 过期版本
+  const overflow = await prisma.noteRevision.findMany({
+    where: { noteId: note.id, userId },
+    orderBy: { createdAt: 'desc' },
+    skip: REVISION_MAX_PER_NOTE,
+    select: { id: true }
+  });
+  if (overflow.length > 0) {
+    await prisma.noteRevision.deleteMany({ where: { id: { in: overflow.map(r => r.id) } } });
+  }
+  const cutoff = new Date(now - REVISION_TTL_DAYS * 24 * 60 * 60 * 1000);
+  await prisma.noteRevision.deleteMany({
+    where: { noteId: note.id, userId, createdAt: { lt: cutoff } }
+  });
+
+  return rev;
+}
+
+/** 校验笔记归属 */
+async function assertOwnedNote(userId, noteId, prisma) {
+  const id = parseInt(noteId);
+  const note = await prisma.note.findUnique({ where: { id } });
+  if (!note || note.userId !== userId) {
+    const err = new Error('笔记不存在');
+    err.statusCode = 404;
+    throw err;
+  }
+  return note;
+}
+
+/** GET /api/notes/:id/revisions — 版本列表 (不含正文, 只给长度用于展示) */
+async function listRevisions(userId, noteId, prisma) {
+  const note = await assertOwnedNote(userId, noteId, prisma);
+  const rows = await prisma.noteRevision.findMany({
+    where: { noteId: note.id, userId },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, title: true, source: true, createdAt: true, content: true }
+  });
+  return rows.map(r => ({
+    id: r.id,
+    title: r.title,
+    source: r.source,
+    created_at: r.createdAt,
+    size: (r.content || '').length
+  }));
+}
+
+/** GET /api/notes/:id/revisions/:revId — 单个版本全文 */
+async function getRevision(userId, noteId, revId, prisma) {
+  const note = await assertOwnedNote(userId, noteId, prisma);
+  const rev = await prisma.noteRevision.findFirst({
+    where: { id: parseInt(revId), noteId: note.id, userId }
+  });
+  if (!rev) {
+    const err = new Error('版本不存在');
+    err.statusCode = 404;
+    throw err;
+  }
+  return {
+    id: rev.id,
+    title: rev.title,
+    content: rev.content || '',
+    planData: rev.planData || null,
+    source: rev.source,
+    created_at: rev.createdAt
+  };
+}
+
+/** POST /api/notes/:id/revisions/:revId/restore — 回滚
+ *  回滚前先把当前状态强制存一版, 否则"点错了"就没有退路 */
+async function restoreRevision(userId, noteId, revId, prisma) {
+  const existing = await assertOwnedNote(userId, noteId, prisma);
+  const rev = await prisma.noteRevision.findFirst({
+    where: { id: parseInt(revId), noteId: existing.id, userId }
+  });
+  if (!rev) {
+    const err = new Error('版本不存在');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  await maybeSnapshotRevision(userId, existing, { source: 'restore', force: true }, prisma);
+
+  const note = await prisma.note.update({
+    where: { id: existing.id },
+    data: {
+      title: rev.title,
+      content: rev.content || '',
+      planData: rev.planData ?? Prisma.JsonNull
+    },
+    include: {
+      categories: { include: { category: true } },
+      tags: { include: { tag: true } }
+    }
+  });
+  return formatNote(note);
+}
+
+// ==================== 公开分享 (NoteShare) ====================
+
+const SHARE_TOKEN_BYTES = 18; // base64url → 24 字符, 不可枚举
+
+function shareIsActive(share) {
+  if (!share) return false;
+  if (share.revokedAt) return false;
+  if (share.expiresAt && share.expiresAt.getTime() <= Date.now()) return false;
+  return true;
+}
+
+function formatShare(share) {
+  return {
+    token: share.token,
+    expires_at: share.expiresAt,
+    created_at: share.createdAt
+  };
+}
+
+/** GET /api/notes/:id/share — 当前有效的分享链接 (没有则 null) */
+async function getShare(userId, noteId, prisma) {
+  const note = await assertOwnedNote(userId, noteId, prisma);
+  const share = await prisma.noteShare.findFirst({
+    where: { noteId: note.id, userId, revokedAt: null },
+    orderBy: { createdAt: 'desc' }
+  });
+  return shareIsActive(share) ? formatShare(share) : null;
+}
+
+/** POST /api/notes/:id/share — 创建分享链接
+ *  已有有效链接时直接复用, 避免同一篇笔记堆一堆 token */
+async function createShare(userId, noteId, { expiresInDays = null } = {}, prisma) {
+  const note = await assertOwnedNote(userId, noteId, prisma);
+
+  const existing = await prisma.noteShare.findFirst({
+    where: { noteId: note.id, userId, revokedAt: null },
+    orderBy: { createdAt: 'desc' }
+  });
+  if (shareIsActive(existing)) return formatShare(existing);
+
+  const days = Number(expiresInDays);
+  const expiresAt = Number.isFinite(days) && days > 0
+    ? new Date(Date.now() + days * 24 * 60 * 60 * 1000)
+    : null;
+
+  const share = await prisma.noteShare.create({
+    data: {
+      token: crypto.randomBytes(SHARE_TOKEN_BYTES).toString('base64url'),
+      noteId: note.id,
+      userId,
+      expiresAt
+    }
+  });
+  return formatShare(share);
+}
+
+/** DELETE /api/notes/:id/share — 撤销该笔记所有未撤销的分享链接 */
+async function revokeShare(userId, noteId, prisma) {
+  const note = await assertOwnedNote(userId, noteId, prisma);
+  const result = await prisma.noteShare.updateMany({
+    where: { noteId: note.id, userId, revokedAt: null },
+    data: { revokedAt: new Date() }
+  });
+  return { revoked: result.count };
+}
+
+/** 公开读取: GET /api/share/:token — 只吐标题/正文/更新时间 */
+async function getSharedNote(token, prisma) {
+  const share = await prisma.noteShare.findUnique({
+    where: { token: String(token || '') },
+    include: { note: true }
+  });
+  if (!shareIsActive(share) || !share.note) return null;
+  return {
+    title: share.note.title,
+    content: share.note.content || '',
+    updated_at: share.note.updatedAt
+  };
+}
+
+// ==================== 标签 (Tag) ====================
+
+const MAX_TAGS_PER_USER = 200;
+const MAX_TAG_NAME = 50;
+
+function normalizeTagName(name) {
+  return String(name || '').trim().replace(/\s+/g, ' ');
+}
+
+/** GET /api/tags — 当前用户全部标签 + 笔记数 */
+async function listTags(userId, prisma) {
+  return cache.wrap('tag_list:user:' + userId, 300, async () => {
+    const rows = await prisma.tag.findMany({
+      where: { userId },
+      orderBy: { name: 'asc' }
+    });
+    const ids = rows.map(r => r.id);
+    // 标签本身归用户所有, 统计时按 tagId 聚合即可 (note_tags 只可能挂在本用户的笔记上)
+    const counts = ids.length > 0
+      ? await prisma.noteTag.groupBy({
+          by: ['tagId'],
+          where: { tagId: { in: ids } },
+          _count: { _all: true }
+        })
+      : [];
+    const countMap = Object.fromEntries(counts.map(c => [c.tagId, c._count._all]));
+    return rows.map(r => ({
+      id: r.id,
+      name: r.name,
+      color: r.color,
+      note_count: countMap[r.id] || 0,
+      created_at: r.createdAt
+    }));
+  });
+}
+
+/** POST /api/tags — 创建标签 (同用户重名视为已存在, 直接返回原有) */
+async function createTag(userId, { name, color }, prisma) {
+  const clean = normalizeTagName(name);
+  if (!clean) {
+    const err = new Error('标签名称不能为空');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (clean.length > MAX_TAG_NAME) {
+    const err = new Error(`标签名称不能超过 ${MAX_TAG_NAME} 个字符`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const total = await prisma.tag.count({ where: { userId } });
+  if (total >= MAX_TAGS_PER_USER) {
+    const err = new Error(`标签数量已达上限 (${MAX_TAGS_PER_USER} 个)`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const existing = await prisma.tag.findFirst({ where: { userId, name: clean } });
+  if (existing) {
+    return { id: existing.id, name: existing.name, color: existing.color, note_count: 0, existed: true };
+  }
+  const tag = await prisma.tag.create({
+    data: { name: clean, color: color || '#6366f1', userId }
+  });
+  return { id: tag.id, name: tag.name, color: tag.color, note_count: 0 };
+}
+
+/** PUT /api/tags/:id — 改名 / 改色 */
+async function updateTag(userId, id, { name, color }, prisma) {
+  const tagId = parseInt(id);
+  const existing = await prisma.tag.findUnique({ where: { id: tagId } });
+  if (!existing || existing.userId !== userId) {
+    const err = new Error('标签不存在');
+    err.statusCode = 404;
+    throw err;
+  }
+  const data = {};
+  if (name !== undefined) {
+    const clean = normalizeTagName(name);
+    if (!clean) {
+      const err = new Error('标签名称不能为空');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (clean.length > MAX_TAG_NAME) {
+      const err = new Error(`标签名称不能超过 ${MAX_TAG_NAME} 个字符`);
+      err.statusCode = 400;
+      throw err;
+    }
+    const dup = await prisma.tag.findFirst({
+      where: { userId, name: clean, id: { not: tagId } }
+    });
+    if (dup) {
+      const err = new Error('已存在同名标签');
+      err.statusCode = 400;
+      throw err;
+    }
+    data.name = clean;
+  }
+  if (color !== undefined) data.color = color;
+  const tag = await prisma.tag.update({ where: { id: tagId }, data });
+  return { id: tag.id, name: tag.name, color: tag.color };
+}
+
+/** DELETE /api/tags/:id — 删除标签 (note_tags 靠外键级联清理) */
+async function deleteTag(userId, id, prisma) {
+  const tagId = parseInt(id);
+  const existing = await prisma.tag.findUnique({ where: { id: tagId } });
+  if (!existing || existing.userId !== userId) {
+    const err = new Error('标签不存在');
+    err.statusCode = 404;
+    throw err;
+  }
+  await prisma.tag.delete({ where: { id: tagId } });
+  return { message: '删除成功' };
 }
 
 
@@ -592,11 +1048,25 @@ module.exports = {
   createNote,
   updateNote,
   deleteNote,
+  // 版本历史
+  listRevisions,
+  getRevision,
+  restoreRevision,
+  // 公开分享
+  getShare,
+  createShare,
+  revokeShare,
+  getSharedNote,
   // 分类
   listCategories,
   createCategory,
   updateCategory,
   deleteCategory,
+  // 标签
+  listTags,
+  createTag,
+  updateTag,
+  deleteTag,
   createFeedback,
   listFeedback,
   deleteFeedback,

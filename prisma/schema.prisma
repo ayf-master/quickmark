@@ -65,6 +65,12 @@ model Note {
 
   // 反向关联: 笔记挂哪些分类
   categories  NoteCategory[]
+  // 反向关联: 笔记挂哪些标签
+  tags        NoteTag[]
+  // 反向关联: 笔记的历史快照
+  revisions   NoteRevision[]
+  // 反向关联: 笔记的公开分享链接
+  shares      NoteShare[]
   // 反向关联: 笔记对应的复习卡 (间隔重复功能, 笔记级粒度)
   reviewCards ReviewCard[]
 
@@ -86,6 +92,76 @@ model NoteCategory {
   @@id([noteId, categoryId])
   @@index([categoryId], name: "idx_category_id")
   @@map("note_categories")
+}
+
+// ===== 标签表 (扁平, 与分类树正交) =====
+// 分类解决"放在哪个目录", 标签解决"跨目录的主题聚合", 一篇笔记可挂多个标签
+model Tag {
+  id        Int      @id @default(autoincrement())
+  name      String   @db.VarChar(50)
+  color     String?  @default("#6366f1") @db.VarChar(16)
+  userId    Int      @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  owner User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  notes NoteTag[]
+
+  // 同一用户下标签名唯一; 不同用户可重名
+  @@unique([userId, name], name: "uk_tag_user_name")
+  @@index([userId], name: "idx_tag_user_id")
+  @@map("tags")
+}
+
+// ===== 笔记-标签关联表 (多对多) =====
+model NoteTag {
+  noteId Int @map("note_id")
+  tagId  Int @map("tag_id")
+
+  note Note @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([noteId, tagId])
+  @@index([tagId], name: "idx_notetag_tag_id")
+  @@map("note_tags")
+}
+
+// ===== 笔记历史快照 =====
+// 每次真正改动标题/正文前留一份"改动前"的状态, 用于误删/覆盖后回滚
+// 冗余 userId: 清理与鉴权不用 join notes, 代价是写入时多一列
+model NoteRevision {
+  id        Int      @id @default(autoincrement())
+  noteId    Int      @map("note_id")
+  userId    Int      @map("user_id")
+  title     String   @db.VarChar(255)
+  content   String?  @db.Text
+  planData  Json?    @map("plan_data")
+  source    String   @default("auto") @db.VarChar(20) // auto | restore
+  createdAt DateTime @default(now()) @map("created_at")
+
+  note Note @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  @@index([noteId, createdAt], name: "idx_rev_note_time")
+  @@index([userId, createdAt], name: "idx_rev_user_time")
+  @@map("note_revisions")
+}
+
+// ===== 公开分享链接 =====
+// token 是随机不可枚举串; 撤销用 revoked_at 留痕(不物理删, 便于排查)
+model NoteShare {
+  id        Int       @id @default(autoincrement())
+  token     String    @unique @db.VarChar(64)
+  noteId    Int       @map("note_id")
+  userId    Int       @map("user_id")
+  expiresAt DateTime? @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  note Note @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  @@index([noteId], name: "idx_share_note")
+  @@index([userId], name: "idx_share_user")
+  @@map("note_shares")
 }
 
 // ===== 用户表 =====
@@ -113,6 +189,7 @@ model User {
 
   notes       Note[]
   categories  Category[]
+  tags        Tag[]
   feedbacks   Feedback[]
   reviewCards ReviewCard[]
   uploads     Upload[]

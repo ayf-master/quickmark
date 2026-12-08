@@ -142,7 +142,7 @@ npm --version
 cd /home/ubuntu/quickmark
 cat > .env << 'EOF'
 PORT=3000
-NODE_ENV=production
+NODE_ENV=production   # 裸 http :3000 部署时删掉本行，否则 Secure Cookie 导致无法登录
 DB_HOST=localhost
 DB_PORT=3306
 DB_USER=root
@@ -371,6 +371,43 @@ ssh -i C:\Users\33512\Desktop\ayf.pem -L 5555:localhost:5555 ubuntu@118.89.199.8
 | 成本 | 免费 | 域名几块钱/年 |
 | 适用场景 | 临时、自用 | 正式对外服务 |
 
+### 8.4 启用 HTTPS（一键脚本）
+
+前置条件（缺一不可）：
+
+1. 域名 A 记录指向 `124.222.192.166`，本机 `getent hosts 你的域名` 能查到
+2. 腾讯云轻量「防火墙」放行 TCP **80 / 443**（之前 3000 打不开就是卡在这一步）
+3. **中国大陆服务器必须先完成 ICP 备案**：未备案域名访问 80/443 会被运营商拦截，
+   Let's Encrypt 的 HTTP 验证也会失败。这一步只能去备案系统办，脚本帮不了
+
+满足后，在项目目录执行：
+
+```bash
+sudo bash deploy/setup-https.sh airfa.tech 你的邮箱@example.com
+```
+
+脚本做的事：检查解析 → 装 nginx/certbot → 写入 `deploy/nginx/quickmark.conf`
+（反代 3000、`client_max_body_size 65m` 供导入、`/uploads` 和 `/assets` 由 nginx 直出）
+→ `nginx -t` 热加载 → `certbot --nginx --redirect` 申请证书并自动补 443 与跳转。
+
+证书随后由 systemd timer 自动续签，检查一次：
+
+```bash
+systemctl list-timers | grep certbot
+certbot renew --dry-run
+```
+
+最后改两个环境变量并重启（**顺序不能反**，先确认 HTTPS 能打开再改）：
+
+```bash
+NODE_ENV=production   # Cookie 带 Secure
+TRUST_PROXY=1         # 让限流读到真实 IP
+pm2 restart quickmark
+```
+
+> ⚠️ 在 HTTPS 生效之前，`NODE_ENV` 必须保持 `development`。设成 production 后
+> 浏览器会拒收非 HTTPS 下的 Cookie，表现为「登录成功但立刻又变未登录」。
+
 ---
 
 ## 附录：常用命令速查
@@ -444,11 +481,11 @@ curl http://127.0.0.1:3000/api/health
 ### B.3 生产环境变量
 
 ```bash
-NODE_ENV=production       # cookie 带 Secure；禁止验证码回显
+NODE_ENV=production       # ⚠️ 只有上了 HTTPS 才能设：Secure Cookie 在裸 http :3000 下会让登录失效
 ALLOW_DEV_CODE=0          # 生产必须为 0（默认）
 ALLOW_REGISTER=1          # 按需要开放注册
 REQUIRE_EMAIL_VERIFICATION=0  # 需要强制邮箱验证时再改为 1
-TRUST_PROXY=1             # 挂在 nginx 后面时设置，直连留空
+TRUST_PROXY=1             # ⚠️ 挂在 nginx 后面时才设，直连留空（否则 XFF 可伪造）
 
 # 错误追踪（可选，留空则前后端都不上报）
 APP_VERSION=1.0.0          # 前后端 Sentry release 同源，Vite 构建时注入

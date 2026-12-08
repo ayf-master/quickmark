@@ -1,0 +1,10 @@
+# 统一换行符: Windows 上编辑的 shell 脚本如果带 CRLF, 到 Linux 会报
+# "bash^M: bad interpreter" 或语法错误, 这里强制 LF
+*.sh text eol=lf
+*.conf text eol=lf
+
+# 二进制/构建产物不做换行转换
+*.png binary
+*.jpg binary
+*.ico binary
+*.zip binary

@@ -120,6 +120,24 @@ const API = {
     return data.user || null;
   },
 
+  async sendEmailVerification() {
+    const resp = await authedFetch('/api/auth/send-verification', { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || '发送失败');
+    return data;
+  },
+
+  async verifyEmail(code) {
+    const resp = await authedFetch('/api/auth/verify-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || '验证失败');
+    return data;
+  },
+
   // ===== 找回密码 (Auth, 无需登录) =====
   async forgotPassword(email) {
     const resp = await fetch('/api/auth/forgot-password', {
@@ -250,8 +268,105 @@ const API = {
     }
     return resp.json();
   },
-  async reorderNotes(ids) {
-    const resp = await authedFetch('/api/notes/reorder', {
+  // ===== 标签 =====
+  async getTags() {
+    const resp = await authedFetch('/api/tags');
+    if (!resp.ok) throw new Error('获取标签失败');
+    return resp.json();
+  },
+  async createTag(data) {
+    const resp = await authedFetch('/api/tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '创建标签失败');
+    return json;
+  },
+  async updateTag(id, data) {
+    const resp = await authedFetch('/api/tags/' + id, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '更新标签失败');
+    return json;
+  },
+  async deleteTag(id) {
+    const resp = await authedFetch('/api/tags/' + id, { method: 'DELETE' });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '删除标签失败');
+    return json;
+  },
+  // ===== 版本历史 =====
+  async listRevisions(noteId) {
+    const resp = await authedFetch('/api/notes/' + noteId + '/revisions');
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '获取版本列表失败');
+    return json;
+  },
+  async getRevision(noteId, revId) {
+    const resp = await authedFetch('/api/notes/' + noteId + '/revisions/' + revId);
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '获取版本失败');
+    return json;
+  },
+  async restoreRevision(noteId, revId) {
+    const resp = await authedFetch('/api/notes/' + noteId + '/revisions/' + revId + '/restore', {
+      method: 'POST'
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '恢复失败');
+    return json;
+  },
+  // ===== 公开只读分享 =====
+  async getShare(noteId) {
+    const resp = await authedFetch('/api/notes/' + noteId + '/share');
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '获取分享链接失败');
+    return json.share || null;
+  },
+  async createShare(noteId, expiresInDays) {
+    const resp = await authedFetch('/api/notes/' + noteId + '/share', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expiresInDays: expiresInDays || null })
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '创建分享链接失败');
+    return json.share;
+  },
+  async revokeShare(noteId) {
+    const resp = await authedFetch('/api/notes/' + noteId + '/share', { method: 'DELETE' });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '撤销分享失败');
+    return json;
+  },
+  async getSharedNote(token) {
+    // 公开接口: 不要求登录, 也不走 401 刷新逻辑
+    const resp = await fetch('/api/share/' + encodeURIComponent(token), { cache: 'no-store' });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const err = new Error(json.error || '分享不存在或已失效');
+      err.status = resp.status;
+      throw err;
+    }
+    return json;
+  },
+  // ===== Markdown / Obsidian 导入 =====
+  async importMarkdown(formData) {
+    // 不用手写 Content-Type: 浏览器要给 multipart 补 boundary
+    const resp = await authedFetch('/api/import/markdown', {
+      method: 'POST',
+      body: formData
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || '导入失败');
+    return json;
+  },
+  async reorderNotes(ids) {    const resp = await authedFetch('/api/notes/reorder', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids })

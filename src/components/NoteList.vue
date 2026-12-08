@@ -51,7 +51,7 @@
           v-model="store.searchQuery"
           @input="store.onSearchInput()"
           data-note-search-input
-          placeholder="搜索笔记标题或内容..."
+          placeholder="搜索标题/内容，支持 tag: cat: is:pinned"
           class="input pl-9"
           aria-label="搜索笔记" />
         <svg class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4"

@@ -80,6 +80,42 @@
             </div>
           </div>
 
+          <!-- 邮箱验证 -->
+          <div class="mb-6 last:mb-0">
+            <p class="text-sm font-semibold mb-3" style="color: var(--text-primary);">邮箱验证</p>
+            <template v-if="store.currentUser?.email">
+              <div class="flex items-center justify-between gap-3 rounded-lg px-4 py-3"
+                style="background: var(--bg-input); border: 1px solid var(--border-default);"
+                data-email-verify-status>
+                <span class="text-sm truncate" style="color: var(--text-primary);">{{ store.currentUser.email }}</span>
+                <span class="text-xs px-2 py-0.5 rounded-full shrink-0"
+                  :style="emailVerified
+                    ? 'background: rgba(16,185,129,0.12); color: #10b981;'
+                    : 'background: rgba(245,158,11,0.12); color: #f59e0b;'">
+                  {{ emailVerified ? '已验证' : '未验证' }}
+                </span>
+              </div>
+              <template v-if="!emailVerified">
+                <div class="flex gap-2 mt-3">
+                  <input v-model="verificationCode" class="input-field min-w-0 flex-1" maxlength="6"
+                    inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码"
+                    data-email-verify-input @keydown.enter="submitVerification" />
+                  <button class="btn btn-primary text-sm shrink-0" :disabled="verifyingCode"
+                    data-email-verify-submit @click="submitVerification">
+                    {{ verifyingCode ? '验证中...' : '验证' }}
+                  </button>
+                </div>
+                <button class="btn btn-secondary text-sm w-full mt-2" :disabled="sendingCode"
+                  data-email-verify-send @click="sendVerificationCode">
+                  {{ sendingCode ? '发送中...' : '发送验证码' }}
+                </button>
+              </template>
+            </template>
+            <p v-else class="text-xs" style="color: var(--text-tertiary);">
+              当前账号未绑定邮箱，无法使用邮箱验证。
+            </p>
+          </div>
+
         </div>
         <div class="flex justify-end px-6 py-4 border-t"
           style="border-color: var(--border-default);">
@@ -93,5 +129,50 @@
 </template>
 
 <script setup>
+import { computed, ref } from 'vue';
 import { store } from '@/store';
+import API from '@/api';
+
+const emailVerified = computed(() => store.currentUser?.emailVerified === true);
+const verificationCode = ref('');
+const sendingCode = ref(false);
+const verifyingCode = ref(false);
+
+async function sendVerificationCode() {
+  if (sendingCode.value || !store.currentUser?.email) return;
+  sendingCode.value = true;
+  try {
+    const data = await API.sendEmailVerification();
+    if (data.devCode) {
+      verificationCode.value = data.devCode;
+      store.showToast('开发模式：验证码已自动填入');
+    } else {
+      store.showToast('验证码已发送到邮箱');
+    }
+  } catch (e) {
+    store.showToast(e.message || '发送失败', 'error');
+  } finally {
+    sendingCode.value = false;
+  }
+}
+
+async function submitVerification() {
+  if (verifyingCode.value) return;
+  const code = verificationCode.value.trim();
+  if (!/^\d{6}$/.test(code)) {
+    store.showToast('请输入 6 位验证码', 'error');
+    return;
+  }
+  verifyingCode.value = true;
+  try {
+    await API.verifyEmail(code);
+    if (store.currentUser) store.currentUser.emailVerified = true;
+    verificationCode.value = '';
+    store.showToast('邮箱验证成功');
+  } catch (e) {
+    store.showToast(e.message || '验证失败', 'error');
+  } finally {
+    verifyingCode.value = false;
+  }
+}
 </script>

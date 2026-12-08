@@ -192,14 +192,83 @@
     <div class="flex-1 panel-scroll" v-if="store.editingNote" data-tour="editor-body">
 
       <!-- 标题 -->
-      <div class="px-4 sm:px-6 pt-5 pb-3">
+      <div class="px-4 sm:px-6 pt-5 pb-3 flex items-start gap-2">
         <input type="text"
           v-model="store.editTitle"
           ref="titleInput"
           placeholder="笔记标题..."
-          class="w-full bg-transparent text-2xl font-bold focus:outline-none pb-2"
+          class="flex-1 min-w-0 bg-transparent text-2xl font-bold focus:outline-none pb-2"
           style="color: var(--text-primary);"
           aria-label="笔记标题" />
+        <button type="button"
+          class="btn btn-ghost btn-icon-sm mt-1 flex-shrink-0"
+          title="版本历史"
+          aria-label="版本历史"
+          data-note-history
+          @click="openHistory">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="8" stroke-width="1.8"/>
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8v4l3 2"/>
+          </svg>
+        </button>
+        <button type="button"
+          class="btn btn-ghost btn-icon-sm mt-1 flex-shrink-0"
+          title="分享只读链接"
+          aria-label="分享只读链接"
+          data-note-share
+          @click="openShare">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+              d="M10 13a5 5 0 007.07 0l2.83-2.83a5 5 0 00-7.07-7.07l-1.41 1.41"/>
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+              d="M14 11a5 5 0 00-7.07 0L4.1 13.83a5 5 0 007.07 7.07l1.41-1.41"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- 标签 (扁平, 与分类正交) -->
+      <div class="px-4 sm:px-6 pb-3 flex items-center gap-2 flex-wrap"
+        style="border-bottom: 1px solid var(--border-subtle);">
+        <span class="text-xs font-medium" style="color: var(--text-tertiary); width: 52px; flex-shrink: 0;">标签</span>
+        <span v-for="tag in currentTags" :key="tag.id"
+          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs"
+          :style="{
+            border: '1px solid ' + (tag.color || 'var(--border-default)'),
+            color: tag.color || 'var(--text-secondary)'
+          }"
+          :data-note-tag="tag.name">
+          {{ tag.name }}
+          <button type="button" class="leading-none hover:opacity-60"
+            :aria-label="'移除标签 ' + tag.name"
+            @click="removeTag(tag.id)">×</button>
+        </span>
+        <div class="relative">
+          <input v-model="tagInput" type="text"
+            class="bg-transparent outline-none text-xs pb-0.5"
+            style="color: var(--text-secondary); width: 92px; border-bottom: 1px dashed var(--border-default);"
+            placeholder="+ 添加标签"
+            data-note-tag-input
+            @focus="tagPickerOpen = true"
+            @input="tagPickerOpen = true"
+            @keydown.enter.prevent="commitTag"
+            @keydown.esc="cancelTagInput"
+            @blur="onTagInputBlur" />
+          <div v-if="tagPickerOpen && tagSuggestions.length > 0"
+            class="absolute left-0 top-full mt-1 w-48 rounded-lg shadow-lg py-1 z-30 max-h-56 overflow-y-auto"
+            style="background: var(--bg-elevated); border: 1px solid var(--border-default);"
+            data-note-tag-picker>
+            <button v-for="t in tagSuggestions" :key="t.id" type="button"
+              class="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2"
+              style="color: var(--text-primary);"
+              @mousedown.prevent="pickTag(t)"
+              @mouseenter="(e) => e.currentTarget.style.background = 'var(--bg-hover)'"
+              @mouseleave="(e) => e.currentTarget.style.background = 'transparent'">
+              <span class="w-2 h-2 rounded-full flex-shrink-0"
+                :style="{ background: t.color || 'var(--color-accent)' }"></span>
+              <span class="truncate">{{ t.name }}</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- Wiki 链接编辑 -->
@@ -548,6 +617,128 @@
           @close="closeAnnotator" @save="onAnnotatorSave" />
       </div>
     </Teleport>
+
+    <!-- 版本历史面板 -->
+    <Teleport to="body">
+      <div v-if="historyOpen" class="fixed inset-0 z-[70] flex justify-end"
+        style="background: rgba(0,0,0,0.32);"
+        @click.self="historyOpen = false"
+        data-history-panel>
+        <aside class="h-full flex flex-col"
+          style="width: min(400px, 94vw); background: var(--bg-elevated); border-left: 1px solid var(--border-default);">
+          <header class="flex items-center justify-between px-4 py-3 flex-shrink-0"
+            style="border-bottom: 1px solid var(--border-default);">
+            <div>
+              <h3 class="text-sm font-semibold" style="color: var(--text-primary);">版本历史</h3>
+              <p class="text-xs mt-0.5" style="color: var(--text-tertiary);">每 5 分钟最多留一版，最多 50 版</p>
+            </div>
+            <button class="btn btn-icon-sm btn-ghost" @click="historyOpen = false" aria-label="关闭版本历史">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+              </svg>
+            </button>
+          </header>
+
+          <div class="flex-1 overflow-y-auto" style="min-height: 0;">
+            <p v-if="historyLoading" class="px-4 py-6 text-xs" style="color: var(--text-tertiary);">加载中...</p>
+            <p v-else-if="historyList.length === 0" class="px-4 py-6 text-xs leading-relaxed"
+              style="color: var(--text-tertiary);">
+              还没有历史版本。改动标题或正文并保存后，会自动留下一版。
+            </p>
+            <button v-for="rev in historyList" :key="rev.id"
+              class="w-full text-left px-4 py-3 transition-colors"
+              style="border-bottom: 1px solid var(--border-subtle);"
+              :style="selectedRevision && selectedRevision.id === rev.id ? 'background: var(--bg-hover);' : ''"
+              :data-history-item="rev.id"
+              @click="selectRevision(rev)">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs" style="color: var(--text-secondary);">{{ store.formatTime(rev.created_at) }}</span>
+                <span class="text-xs px-1.5 py-0.5 rounded"
+                  style="background: var(--bg-hover); color: var(--text-tertiary);">
+                  {{ rev.source === 'restore' ? '回滚前存档' : '自动' }}
+                </span>
+              </div>
+              <div class="text-sm mt-1 truncate" style="color: var(--text-primary);">{{ rev.title || '无标题' }}</div>
+              <div class="text-xs mt-0.5" style="color: var(--text-tertiary);">{{ rev.size }} 字</div>
+            </button>
+          </div>
+
+          <div v-if="selectedRevision" class="flex-shrink-0 p-3"
+            style="border-top: 1px solid var(--border-default);">
+            <pre class="text-xs whitespace-pre-wrap rounded-lg p-3 mb-2"
+              style="max-height: 180px; overflow-y: auto; background: var(--bg-input); color: var(--text-secondary); margin: 0 0 8px;"
+              data-history-preview>{{ selectedRevision.content || '（空白内容）' }}</pre>
+            <button class="btn btn-primary text-sm w-full" :disabled="restoring"
+              data-history-restore @click="restoreSelected">
+              {{ restoring ? '恢复中...' : '恢复到这一版' }}
+            </button>
+          </div>
+        </aside>
+      </div>
+    </Teleport>
+
+    <!-- 分享只读链接 -->
+    <Teleport to="body">
+      <div v-if="shareOpen" class="fixed inset-0 z-[80] flex items-center justify-center px-4"
+        style="background: rgba(0,0,0,0.35);"
+        @click.self="closeShare"
+        data-share-dialog>
+        <div class="w-full rounded-xl shadow-xl overflow-hidden"
+          style="max-width: 440px; background: var(--bg-elevated); border: 1px solid var(--border-default);">
+          <header class="flex items-start justify-between px-4 py-3"
+            style="border-bottom: 1px solid var(--border-default);">
+            <div>
+              <h3 class="text-sm font-semibold" style="color: var(--text-primary);">分享只读链接</h3>
+              <p class="text-xs mt-0.5" style="color: var(--text-tertiary);">拿到链接的人不用登录就能看这篇笔记</p>
+            </div>
+            <button class="btn btn-icon-sm btn-ghost" @click="closeShare" aria-label="关闭分享">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+              </svg>
+            </button>
+          </header>
+
+          <div class="px-4 py-4">
+            <p v-if="shareLoading" class="text-xs py-4" style="color: var(--text-tertiary);">加载中...</p>
+
+            <template v-else-if="shareInfo">
+              <label class="text-xs font-medium" style="color: var(--text-secondary);">链接</label>
+              <div class="flex items-center gap-2 mt-1">
+                <input :value="shareLink" readonly
+                  class="flex-1 min-w-0 text-xs px-2.5 py-2 rounded-lg outline-none"
+                  style="background: var(--bg-input); color: var(--text-secondary); border: 1px solid var(--border-default);"
+                  data-share-link
+                  @focus="$event.target.select()" />
+                <button class="btn btn-primary text-sm flex-shrink-0" data-share-copy @click="copyShareLink">复制</button>
+              </div>
+              <p class="text-xs mt-2" style="color: var(--text-tertiary);" data-share-expiry-text>{{ shareExpiryText }}</p>
+              <button class="text-xs mt-3 hover:opacity-70" data-share-revoke
+                style="color: var(--color-danger);"
+                @click="revokeShareLink">撤销这个链接</button>
+            </template>
+
+            <template v-else>
+              <label class="text-xs font-medium" style="color: var(--text-secondary);">有效期</label>
+              <select v-model="shareExpiry" data-share-expiry
+                class="w-full mt-1 text-sm px-2.5 py-2 rounded-lg outline-none"
+                style="background: var(--bg-input); color: var(--text-primary); border: 1px solid var(--border-default);">
+                <option value="0">永久有效</option>
+                <option value="7">7 天</option>
+                <option value="30">30 天</option>
+              </select>
+              <button class="btn btn-primary text-sm w-full mt-3" data-share-create
+                :disabled="shareCreating" @click="createShareLink">
+                {{ shareCreating ? '生成中...' : '生成分享链接' }}
+              </button>
+            </template>
+
+            <p class="text-xs mt-4 leading-relaxed" style="color: var(--text-tertiary);">
+              只包含标题和正文，不含分类、标签与计划数据。撤销后链接立即失效。
+            </p>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -586,6 +777,211 @@ const categoryEditorVisible = ref(false);
 const linkInputText = ref('');
 const linkInputRef = ref(null);
 const annotationRefs = ref({});
+
+// ===== 标签 =====
+const tagInput = ref('');
+const tagPickerOpen = ref(false);
+const currentTags = computed(() => store.editingNote?.tags || []);
+const tagSuggestions = computed(() => {
+  const attached = new Set(currentTags.value.map(t => t.id));
+  const q = tagInput.value.trim().toLowerCase();
+  return store.tags
+    .filter(t => !attached.has(t.id))
+    .filter(t => !q || t.name.toLowerCase().includes(q))
+    .slice(0, 8);
+});
+
+async function pickTag(tag) {
+  tagInput.value = '';
+  tagPickerOpen.value = false;
+  try {
+    await store.addTagToNote(tag);
+  } catch (e) {
+    store.showToast(e.message || '添加标签失败', 'error');
+  }
+}
+
+async function commitTag() {
+  const name = tagInput.value.trim().replace(/\s+/g, ' ');
+  if (!name) return;
+  try {
+    const exist = store.tags.find(t => t.name === name);
+    const tag = exist || await store.createTag(name);
+    await store.addTagToNote(tag);
+    tagInput.value = '';
+    tagPickerOpen.value = false;
+  } catch (e) {
+    store.showToast(e.message || '添加标签失败', 'error');
+  }
+}
+
+function cancelTagInput() {
+  tagInput.value = '';
+  tagPickerOpen.value = false;
+}
+
+// 延迟收起: 否则 mousedown 选建议项之前 blur 就把列表藏了
+function onTagInputBlur() {
+  setTimeout(() => { tagPickerOpen.value = false; }, 150);
+}
+
+async function removeTag(tagId) {
+  try {
+    await store.removeTagFromNote(tagId);
+  } catch (e) {
+    store.showToast(e.message || '移除标签失败', 'error');
+  }
+}
+
+// ===== 版本历史 =====
+const historyOpen = ref(false);
+const historyLoading = ref(false);
+const historyList = ref([]);
+const selectedRevision = ref(null);
+const restoring = ref(false);
+
+async function openHistory() {
+  const noteId = store.editingNote?.id;
+  if (!noteId) return;
+  historyOpen.value = true;
+  historyLoading.value = true;
+  selectedRevision.value = null;
+  historyList.value = [];
+  try {
+    historyList.value = await API.listRevisions(noteId);
+  } catch (e) {
+    store.showToast(e.message || '加载历史失败', 'error');
+  } finally {
+    historyLoading.value = false;
+  }
+}
+
+async function selectRevision(rev) {
+  const noteId = store.editingNote?.id;
+  if (!noteId) return;
+  try {
+    selectedRevision.value = await API.getRevision(noteId, rev.id);
+  } catch (e) {
+    store.showToast(e.message || '加载版本失败', 'error');
+  }
+}
+
+async function restoreSelected() {
+  const noteId = store.editingNote?.id;
+  if (!noteId || !selectedRevision.value || restoring.value) return;
+  if (!window.confirm('恢复到这个版本？当前内容会先自动存一份历史，随时能再回滚。')) return;
+  restoring.value = true;
+  try {
+    const note = await API.restoreRevision(noteId, selectedRevision.value.id);
+    // 直接改 store 里的编辑态: 会自动触发一次保存, 但内容一致 → 不会再多留快照
+    store.editTitle = note.title;
+    store.editContent = note.content || '';
+    store.editPlanData = note.planData || null;
+    if (store.editingNote) {
+      store.editingNote.title = note.title;
+      store.editingNote.content = note.content || '';
+      store.editingNote.planData = note.planData || null;
+    }
+    const inList = store.notes.find(n => n.id === note.id);
+    if (inList) {
+      inList.title = note.title;
+      inList.content = note.content || '';
+    }
+    historyOpen.value = false;
+    store.showToast('已恢复该版本');
+  } catch (e) {
+    store.showToast(e.message || '恢复失败', 'error');
+  } finally {
+    restoring.value = false;
+  }
+}
+// ===== 分享只读链接 =====
+const shareOpen = ref(false);
+const shareLoading = ref(false);
+const shareCreating = ref(false);
+const shareInfo = ref(null);
+const shareExpiry = ref('0');
+
+const shareLink = computed(() => {
+  if (!shareInfo.value) return '';
+  return window.location.origin + '/s/' + shareInfo.value.token;
+});
+
+const shareExpiryText = computed(() => {
+  const at = shareInfo.value?.expires_at;
+  if (!at) return '永久有效，随时可以撤销';
+  return '有效期至 ' + store.formatTime(at);
+});
+
+async function openShare() {
+  const noteId = store.editingNote?.id;
+  if (!noteId) return;
+  shareOpen.value = true;
+  shareLoading.value = true;
+  shareInfo.value = null;
+  try {
+    shareInfo.value = await API.getShare(noteId);
+  } catch (e) {
+    store.showToast(e.message || '获取分享链接失败', 'error');
+  } finally {
+    shareLoading.value = false;
+  }
+}
+
+function closeShare() {
+  shareOpen.value = false;
+}
+
+async function createShareLink() {
+  const noteId = store.editingNote?.id;
+  if (!noteId || shareCreating.value) return;
+  shareCreating.value = true;
+  try {
+    const days = Number(shareExpiry.value);
+    shareInfo.value = await API.createShare(noteId, days > 0 ? days : null);
+  } catch (e) {
+    store.showToast(e.message || '生成分享链接失败', 'error');
+  } finally {
+    shareCreating.value = false;
+  }
+}
+
+async function copyShareLink() {
+  const text = shareLink.value;
+  if (!text) return;
+  try {
+    // 非 HTTPS 环境 (当前生产是裸 HTTP) navigator.clipboard 不可用, 回退到 execCommand
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const el = document.createElement('textarea');
+      el.value = text;
+      el.style.position = 'fixed';
+      el.style.opacity = '0';
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      document.body.removeChild(el);
+    }
+    store.showToast('链接已复制');
+  } catch (e) {
+    store.showToast('复制失败，请手动选中复制', 'error');
+  }
+}
+
+async function revokeShareLink() {
+  const noteId = store.editingNote?.id;
+  if (!noteId) return;
+  if (!window.confirm('撤销后这个链接立即失效，确定撤销？')) return;
+  try {
+    await API.revokeShare(noteId);
+    shareInfo.value = null;
+    store.showToast('链接已撤销');
+  } catch (e) {
+    store.showToast(e.message || '撤销失败', 'error');
+  }
+}
+
 // 间隔重复: 使用 features.dueCardMap (共享状态, 与 NoteList 联动)
 const markingReview = ref(false);
 const isDueNote = computed(() => {
@@ -1076,6 +1472,8 @@ function mergeOrderedList() {
 
 // 切换笔记时清空历史栈 + 同步初始内容
 watch(() => store.editingNote?.id, () => {
+  shareOpen.value = false;
+  shareInfo.value = null;
   historyUndo = [];
   historyRedo = [];
   historyReady = false;

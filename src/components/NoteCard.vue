@@ -34,8 +34,14 @@
         <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/>
       </svg>
       <h3 class="flex-1 min-w-0 text-base font-semibold truncate"
-        style="color: var(--text-primary);"
-        v-text="note.title || '无标题'"></h3>
+        style="color: var(--text-primary);">
+        <template v-for="(seg, i) in titleSegments" :key="i">
+          <mark v-if="seg.hit"
+            style="background: var(--color-accent-subtle, rgba(91,141,239,0.18)); color: inherit; border-radius: 3px; padding: 0 1px;"
+            v-text="seg.text"></mark>
+          <template v-else>{{ seg.text }}</template>
+        </template>
+      </h3>
     </div>
     <p class="text-sm line-clamp-2 leading-relaxed mb-3"
       style="color: var(--text-secondary); overflow-wrap: anywhere;"
@@ -56,13 +62,20 @@
 </template>
 
 <script setup>
+import { computed } from 'vue';
 import { store } from '@/store';
+import { splitHighlight } from '@/utils/text.js';
 
 const props = defineProps({
   note: { type: Object, required: true },
   isSelected: { type: Boolean, default: false },
   isDue: { type: Boolean, default: false }
 });
+
+const titleSegments = computed(() => splitHighlight(
+  props.note.title || '无标题',
+  store.searchHighlightText
+));
 
 const emit = defineEmits(['select', 'delete']);
 

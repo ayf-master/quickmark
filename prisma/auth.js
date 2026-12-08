@@ -78,6 +78,7 @@ function signAccessToken(user) {
       sub: user.id,
       username: user.username,
       displayName: user.displayName || user.username,
+      email: user.email || null,
       role: user.role || 'user',
       emailVerified: user.emailVerified === true,
       type: 'access'
@@ -193,6 +194,7 @@ function attachUser(req, res, next) {
       id: payload.sub,
       username: payload.username,
       displayName: payload.displayName || payload.username, // 兼容老 token
+      email: payload.email || null,
       role: payload.role,
       emailVerified: payload.emailVerified === true
     };

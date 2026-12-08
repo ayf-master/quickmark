@@ -86,14 +86,19 @@ QuickMark 是一个**多用户、支持 Markdown 的云端笔记应用**，定�
 | 认证 | `prisma/auth.js`、`server.js` `/api/auth` | 注册/登录/登出/找回密码；JWT 双 Cookie；bcrypt；限流 |
 | 笔记 CRUD | `server.js` `/api/notes`、`dal.js` | 增删改查、拖拽排序、收藏（不置顶）、软删除 |
 | 分类树 | `CategoryTreeNode.vue`、`server.js` `/api/categories` | 多级分类、循环引用防护、BFS 取后代 |
-| 搜索 | `dal.js` `searchNoteIds` | FULLTEXT + ngram 中文分词，LIKE 兜底 |
+| 标签 | `Sidebar.vue`、`NoteEditor.vue`、`/api/tags` | 扁平标签，与分类正交；`note_tags` 多对多；保存时按差异写关联 |
+| 版本历史 | `dal.js` `maybeSnapshotRevision`、`/api/notes/:id/revisions` | 改标题/正文前留快照；5 分钟窗口合并、每篇最多 50 版、90 天过期；回滚前强制存档 |
+| 搜索 | `dal.js` `searchNoteIds`、`prisma/search-query.js` | FULLTEXT + ngram 中文分词，LIKE 兜底；支持 `tag:` `cat:` `title:` `is:pinned` 语法，标题命中高亮 |
 | 间隔重复 | `features.js`、`/api/review` | SM-2 算法、到期卡片、复习统计 |
 | 计划甘特 | `NoteEditor.vue` 内 `confirmPlan` | 计划存 `planData` JSON，不污染正文 |
 | 图片上传/标注 | `ImageAnnotator.vue`、`server.js` multer | 画笔+文字标注，导出 PNG 回写 URL |
 | 知识画布 | `CanvasBoard.vue` | 组块化（按分类分组的卡片墙）+ 平移缩放 |
 | 知识图谱 | `KnowledgeGraph.vue` | D3 力导向，高亮当前笔记及双向链接 |
 | 三栏布局 | `App.vue` + `utils/layout.js` | 可拖拽分隔条，纯函数计算宽度 |
-| Wiki 链接 / 反链 | `utils/wiki-link.js`、`BacklinkPanel.vue` | `[[笔记名]]` 互链，自动算反链 |
+| Wiki 链接 / 反链 | `utils/wiki-link.js`、`BacklinkPanel.vue` | `[[笔记名]]` 互链，自动算反链；悬空链接点一下就能建同名笔记 |
+| 公开只读分享 | `dal.js` 分享段、`ShareView.vue`、`/api/share/:token` | `/s/<token>` 免登录只读；24 字符随机 token、可设有效期、撤销立即生效、`no-store` + `noindex` |
+| Markdown / Obsidian 导入 | `prisma/import-markdown.js`、`ImportDialog.vue`、`/api/import/markdown` | 自研 zip 解包（含 GBK 文件名）+ front-matter 解析；文件夹 → 分类、`tags` → 标签、`![[图片]]` 改写为 `/uploads`；同名笔记可跳过 |
+| Office 文档转换 | `prisma/convert-office.js`、`convert-pptx.js`、`zip-reader.js`、`image-type.js` | `.docx` 走 mammoth→turndown（中文「标题 1/2」样式映射、表格首行补 `<th>`）；`.pptx` 自行按 OOXML 抽页（`sldIdLst` 定页序、多级项目符号、表格、图片、演讲者备注，图表/SmartArt 给警告）；图片先去重再上传，`.docm/.pptm/.doc/.ppt` 明确拒绝 |
 | 编辑器自动保存 | `NoteEditor.vue` + `store` | 1s 防抖、切笔记前同步快照保存 |
 
 ---
