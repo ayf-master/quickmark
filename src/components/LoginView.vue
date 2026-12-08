@@ -164,6 +164,7 @@
     <!-- 底部联系信息 -->
     <div class="login-footer">
       <span>联系作者: 邮箱 3351247805@qq.com · GitHub ayf-master</span>
+      <a class="login-beian" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">浙ICP备2026108935号</a>
     </div>
   </div>
 </template>
@@ -588,6 +589,15 @@ async function onSubmit() {
   color: var(--text-tertiary);
   opacity: 0.7;
 }
+.login-beian {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.7rem;
+  color: var(--text-tertiary);
+  opacity: 0.7;
+  text-decoration: none;
+}
+.login-beian:hover { text-decoration: underline; opacity: 1; }
 
 /* ===== Dark mode ===== */
 :global([data-theme="dark"]) .login-root {

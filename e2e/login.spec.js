@@ -9,6 +9,9 @@ test.describe('登录', () => {
 
     await page.goto('/');
     await expect(page.locator('#login-username')).toBeVisible();
+    // ICP 备案号必须在登录/注册页(未登录时的首页)也可见
+    await expect(page.locator('.login-beian')).toBeVisible();
+    await expect(page.locator('.login-beian')).toHaveText('浙ICP备2026108935号');
 
     await page.fill('#login-username', 'e2e');
     await page.fill('#login-password', 'password123');
