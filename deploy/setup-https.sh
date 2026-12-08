@@ -58,8 +58,12 @@ if [ ! -f "$TEMPLATE" ]; then
 fi
 sed "s/__DOMAIN__/$DOMAIN/g" "$TEMPLATE" > /etc/nginx/sites-available/quickmark
 ln -sf /etc/nginx/sites-available/quickmark /etc/nginx/sites-enabled/quickmark
-# 默认站点会抢 80 端口的 default_server, 先摘掉
-rm -f /etc/nginx/sites-enabled/default
+# 注意: 不要删 sites-enabled/default。它常常还在托管别的站点(比如作品集),
+# 删了会直接让那个站下线。我们的 server_name 是精确域名, 优先级高于 default_server,
+# 不需要摘掉默认站点。只有当这台机器确实只跑 QuickMark 时, 才手动 rm 掉 default。
+if [ -L /etc/nginx/sites-enabled/default ]; then
+  echo "  提示: default 站点仍启用(可能托管其它站点), 已保留"
+fi
 
 echo "== 4/6 语法检查并热加载 =="
 nginx -t
@@ -87,8 +91,9 @@ cat <<EOF
 
 接下来还要改应用环境变量（否则登录会失效或限流误判）：
   cd $PROJECT_DIR
-  sed -i 's/^NODE_ENV=.*/NODE_ENV=production/' .env
-  sed -i 's/^TRUST_PROXY=.*/TRUST_PROXY=1/' .env
+  # 这两项可能原本不存在, 用 grep 判断后再追加
+  grep -q '^NODE_ENV=' .env && sed -i 's/^NODE_ENV=.*/NODE_ENV=production/' .env || echo 'NODE_ENV=production' >> .env
+  grep -q '^TRUST_PROXY=' .env && sed -i 's/^TRUST_PROXY=.*/TRUST_PROXY=1/' .env || echo 'TRUST_PROXY=1' >> .env
   pm2 restart quickmark
 
 注意：NODE_ENV=production 会让 Cookie 带 Secure，必须确认 HTTPS 已经能正常访问再改，
